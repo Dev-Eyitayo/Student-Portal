@@ -1178,6 +1178,45 @@ async def test_calculate_term_broadsheet_and_publish_term_lifecycle():
         assert calc_data["students_calculated"] == 1
         assert calc_data["subject_results_upserted"] == 1
 
+        # Class Teacher can compute results for their own class arm, but not whole-term or another arm.
+        form_teacher_email, form_teacher_pw = await _create_teacher(school_id, suffix, label="form")
+        other_teacher_email, other_teacher_pw = await _create_teacher(
+            school_id, suffix, label="other"
+        )
+        form_teacher_headers = await _login(client, form_teacher_email, form_teacher_pw)
+        other_teacher_headers = await _login(client, other_teacher_email, other_teacher_pw)
+        form_me = await client.get("/api/v1/identity/me", headers=form_teacher_headers)
+        assert form_me.status_code == 200, form_me.text
+        form_teacher_id = form_me.json()["data"]["id"]
+
+        assign_ct = await client.patch(
+            f"/api/v1/structure/class-groups/{class_group_id}",
+            json={"class_teacher_id": form_teacher_id},
+            headers=admin_headers,
+        )
+        assert assign_ct.status_code == 200, assign_ct.text
+
+        ct_calc = await client.post(
+            "/api/v1/computation/calculate-term",
+            json={"academic_term_id": term_id, "class_group_id": class_group_id},
+            headers=form_teacher_headers,
+        )
+        assert ct_calc.status_code == 200, ct_calc.text
+
+        ct_whole_term = await client.post(
+            "/api/v1/computation/calculate-term",
+            json={"academic_term_id": term_id},
+            headers=form_teacher_headers,
+        )
+        assert ct_whole_term.status_code == 403, ct_whole_term.text
+
+        other_calc = await client.post(
+            "/api/v1/computation/calculate-term",
+            json={"academic_term_id": term_id, "class_group_id": class_group_id},
+            headers=other_teacher_headers,
+        )
+        assert other_calc.status_code == 403, other_calc.text
+
         broadsheet_resp = await client.get(
             f"/api/v1/computation/broadsheet/{class_group_id}",
             params={"academic_term_id": term_id},

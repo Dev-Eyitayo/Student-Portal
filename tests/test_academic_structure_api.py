@@ -362,3 +362,273 @@ async def test_structure_tenant_isolation_and_permission_denial():
         assert forbidden.status_code == 403
         assert forbidden.json()["error"]["code"] == "INSUFFICIENT_PERMISSIONS"
         assert "permission" in forbidden.json()["error"]["message"].lower()
+
+
+@pytest.mark.asyncio
+async def test_session_auto_terms_teacher_cohort_rollover_and_class_arm_promotion():
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        suffix = uuid.uuid4().hex[:8]
+        school_id, token = await _create_school_and_admin(client, suffix)
+        headers = {"Authorization": f"Bearer {token}"}
+
+        # 1. Create session with Nigerian 3-term auto-creation
+        s1_res = await client.post(
+            "/api/v1/structure/sessions",
+            json={
+                "name": "2025/2026",
+                "start_date": "2025-09-15",
+                "end_date": "2026-07-24",
+                "is_current": True,
+                "auto_create_terms": True,
+            },
+            headers=headers,
+        )
+        assert s1_res.status_code == 201, s1_res.text
+        s1 = s1_res.json()["data"]
+
+        terms_res = await client.get(
+            f"/api/v1/structure/sessions/{s1['id']}/terms",
+            headers=headers,
+        )
+        assert terms_res.status_code == 200, terms_res.text
+        terms = terms_res.json()["data"]["items"]
+        assert [t["name"] for t in terms] == ["First Term", "Second Term", "Third Term"]
+        assert sum(1 for t in terms if t["is_current"]) == 1
+
+        # 2. Setup levels (JSS1 -> JSS2), arm A, teacher, and class groups
+        lvl1 = await _create_level(client, headers, "JSS 1", "JSS1", 1, "JUNIOR_SECONDARY")
+        lvl2 = await _create_level(client, headers, "JSS 2", "JSS2", 2, "JUNIOR_SECONDARY")
+        arm_res = await client.post(
+            "/api/v1/structure/arms",
+            json={"name": "A", "display_order": 1},
+            headers=headers,
+        )
+        assert arm_res.status_code == 201, arm_res.text
+        arm_id = arm_res.json()["data"]["id"]
+
+        teacher_email = await _create_teacher(school_id, suffix)
+        async with async_session_factory() as db_session:
+            from sqlalchemy import select
+
+            teacher = (
+                await db_session.execute(select(User).where(User.email == teacher_email))
+            ).scalar_one()
+            teacher_id = str(teacher.id)
+
+        cg1_res = await client.post(
+            "/api/v1/structure/class-groups",
+            json={
+                "academic_session_id": s1["id"],
+                "academic_level_id": lvl1["id"],
+                "class_arm_id": arm_id,
+                "class_teacher_id": teacher_id,
+                "display_name": "JSS 1 A",
+            },
+            headers=headers,
+        )
+        assert cg1_res.status_code == 201, cg1_res.text
+        cg1 = cg1_res.json()["data"]
+
+        cg2_res = await client.post(
+            "/api/v1/structure/class-groups",
+            json={
+                "academic_session_id": s1["id"],
+                "academic_level_id": lvl2["id"],
+                "class_arm_id": arm_id,
+                "display_name": "JSS 2 A",
+            },
+            headers=headers,
+        )
+        assert cg2_res.status_code == 201, cg2_res.text
+
+        cg2 = cg2_res.json()["data"]
+
+        # Subjects: compulsory English + elective Data Processing
+        comp_subj = (
+            await client.post(
+                "/api/v1/subjects",
+                json={"name": "English Language", "code": f"ENG-{suffix}", "is_elective": False},
+                headers=headers,
+            )
+        ).json()["data"]
+        elec_subj = (
+            await client.post(
+                "/api/v1/subjects",
+                json={"name": "Data Processing", "code": f"DPR-{suffix}", "is_elective": True},
+                headers=headers,
+            )
+        ).json()["data"]
+
+        cg1_elective_cs_id: str | None = None
+        for lvl, cg in ((lvl1, cg1), (lvl2, cg2)):
+            for subj in (comp_subj, elec_subj):
+                off_res = await client.post(
+                    "/api/v1/subjects/offerings",
+                    json={
+                        "subject_id": subj["id"],
+                        "academic_session_id": s1["id"],
+                        "academic_level_id": lvl["id"],
+                    },
+                    headers=headers,
+                )
+                assert off_res.status_code == 201, off_res.text
+                cs_res = await client.post(
+                    "/api/v1/class-subjects",
+                    json={
+                        "subject_offering_id": off_res.json()["data"]["id"],
+                        "class_group_id": cg["id"],
+                    },
+                    headers=headers,
+                )
+                assert cs_res.status_code == 201, cs_res.text
+                if cg["id"] == cg1["id"] and subj["id"] == elec_subj["id"]:
+                    cg1_elective_cs_id = cs_res.json()["data"]["id"]
+        assert cg1_elective_cs_id is not None
+
+        # Enroll two students in JSS 1 A and register elective for student 1
+        st1_res = await client.post(
+            "/api/v1/students",
+            json={
+                "admission_number": f"ADM-{suffix}-01",
+                "first_name": "Chinedu",
+                "last_name": "Okafor",
+                "date_of_birth": "2012-01-15",
+                "gender": "MALE",
+                "guardian_name": "Mr Okafor",
+                "guardian_email": f"g1.{suffix}@olivet-test.edu.ng",
+                "guardian_phone": "08031234561",
+                "enrollment_date": "2025-09-15",
+            },
+            headers=headers,
+        )
+        assert st1_res.status_code == 201, st1_res.text
+        st1 = st1_res.json()["data"]
+
+        st2_res = await client.post(
+            "/api/v1/students",
+            json={
+                "admission_number": f"ADM-{suffix}-02",
+                "first_name": "Amina",
+                "last_name": "Bello",
+                "date_of_birth": "2012-03-10",
+                "gender": "FEMALE",
+                "guardian_name": "Mrs Bello",
+                "guardian_email": f"g2.{suffix}@olivet-test.edu.ng",
+                "guardian_phone": "08031234562",
+                "enrollment_date": "2025-09-15",
+            },
+            headers=headers,
+        )
+        assert st2_res.status_code == 201, st2_res.text
+        st2 = st2_res.json()["data"]
+
+        enr1_res = await client.post(
+            f"/api/v1/students/{st1['id']}/enrollments",
+            json={
+                "academic_session_id": s1["id"],
+                "class_group_id": cg1["id"],
+            },
+            headers=headers,
+        )
+        assert enr1_res.status_code == 201, enr1_res.text
+        enr1_id = enr1_res.json()["data"]["id"]
+
+        enr2_res = await client.post(
+            f"/api/v1/students/{st2['id']}/enrollments",
+            json={
+                "academic_session_id": s1["id"],
+                "class_group_id": cg1["id"],
+            },
+            headers=headers,
+        )
+        assert enr2_res.status_code == 201, enr2_res.text
+        enr2_id = enr2_res.json()["data"]["id"]
+
+        reg_res = await client.put(
+            f"/api/v1/enrollments/{enr1_id}/electives",
+            json={
+                "class_subject_ids": [cg1_elective_cs_id],
+            },
+            headers=headers,
+        )
+        assert reg_res.status_code == 200, reg_res.text
+
+        # 3. Create next session & rollover with ADVANCE_WITH_COHORT
+        s2 = (
+            await client.post(
+                "/api/v1/structure/sessions",
+                json={
+                    "name": "2026/2027",
+                    "start_date": "2026-09-14",
+                    "end_date": "2027-07-23",
+                    "auto_create_terms": True,
+                },
+                headers=headers,
+            )
+        ).json()["data"]
+
+        roll_res = await client.post(
+            f"/api/v1/structure/sessions/{s2['id']}/rollover",
+            json={
+                "source_session_id": s1["id"],
+                "copy_class_groups": True,
+                "copy_class_teachers": True,
+                "class_teacher_rollover_mode": "ADVANCE_WITH_COHORT",
+                "copy_subject_offerings": True,
+                "copy_class_subjects": True,
+                "copy_subject_teachers": False,
+            },
+            headers=headers,
+        )
+        assert roll_res.status_code == 200, roll_res.text
+
+        s2_groups = (
+            await client.get(
+                f"/api/v1/structure/class-groups?session_id={s2['id']}",
+                headers=headers,
+            )
+        ).json()["data"]["items"]
+        s2_jss1 = next(g for g in s2_groups if g["academic_level_id"] == lvl1["id"])
+        s2_jss2 = next(g for g in s2_groups if g["academic_level_id"] == lvl2["id"])
+        assert s2_jss2["class_teacher_id"] == teacher_id
+        assert s2_jss1["class_teacher_id"] is None
+
+        # 4. Unauthorized teacher cannot promote class group; cross-tenant gets 404
+        t_login = await client.post(
+            "/api/v1/identity/login",
+            json={"email": teacher_email, "password": "TeacherSecurePassword123!"},
+        )
+        t_headers = {"Authorization": f"Bearer {t_login.json()['data']['access_token']}"}
+        denied_promote = await client.post(
+            f"/api/v1/structure/class-groups/{cg1['id']}/promote",
+            json={"target_session_id": s2["id"]},
+            headers=t_headers,
+        )
+        assert denied_promote.status_code == 403
+
+        _, other_token = await _create_school_and_admin(client, f"cross{suffix}")
+        cross_promote = await client.post(
+            f"/api/v1/structure/class-groups/{cg1['id']}/promote",
+            json={"target_session_id": s2["id"]},
+            headers={"Authorization": f"Bearer {other_token}"},
+        )
+        assert cross_promote.status_code == 404
+
+        # 5. Admin promotes JSS 1 A -> JSS 2 A (st1 promoted with elective, st2 repeats)
+        promo_res = await client.post(
+            f"/api/v1/structure/class-groups/{cg1['id']}/promote",
+            json={
+                "target_session_id": s2["id"],
+                "repeating_student_enrollment_ids": [enr2_id],
+                "carry_forward_electives": True,
+            },
+            headers=headers,
+        )
+        assert promo_res.status_code == 200, promo_res.text
+        promo = promo_res.json()["data"]
+        assert promo["target_class_group_id"] == s2_jss2["id"]
+        assert promo["promoted_count"] == 1
+        assert promo["repeated_count"] == 1
+        assert promo["compulsory_registrations_created"] == 2
+        assert promo["electives_carried_forward"] == 1

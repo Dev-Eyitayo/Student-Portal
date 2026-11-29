@@ -1,4 +1,4 @@
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 from uuid import UUID
 
@@ -25,6 +25,8 @@ from app.modules.academic_structure.schemas import (
     ArmCreateRequest,
     ArmUpdateRequest,
     ClassGroupCreateRequest,
+    ClassGroupPromoteRequest,
+    ClassGroupPromoteResponse,
     ClassGroupUpdateRequest,
     DepartmentCreateRequest,
     DepartmentUpdateRequest,
@@ -541,6 +543,67 @@ async def list_sessions(
     return await paginate(db, stmt, page=page, page_size=page_size)
 
 
+def _build_default_nigerian_terms(
+    school_id: UUID,
+    session: AcademicSession,
+    *,
+    is_session_current: bool,
+) -> list[AcademicTerm]:
+    """Build standard Nigerian 3-term windows bounded strictly inside the session."""
+    start = session.start_date
+    end = session.end_date
+    total_days = (end - start).days
+
+    if start.month >= 8 and end.year > start.year and total_days >= 240:
+        t1_start = start
+        t1_end = min(date(start.year, 12, 18), end - timedelta(days=4))
+        t2_start = max(date(end.year, 1, 8), t1_end + timedelta(days=1))
+        t2_end = min(date(end.year, 4, 4), end - timedelta(days=2))
+        t3_start = max(date(end.year, 4, 24), t2_end + timedelta(days=1))
+        t3_end = end
+        windows = [
+            ("First Term", 1, t1_start, t1_end),
+            ("Second Term", 2, t2_start, t2_end),
+            ("Third Term", 3, t3_start, t3_end),
+        ]
+    else:
+        span = max(total_days // 3, 1)
+        t1_start = start
+        t1_end = min(start + timedelta(days=span), end - timedelta(days=4))
+        t2_start = t1_end + timedelta(days=1)
+        t2_end = min(t2_start + timedelta(days=span), end - timedelta(days=2))
+        t3_start = t2_end + timedelta(days=1)
+        t3_end = end
+        windows = [
+            ("First Term", 1, t1_start, t1_end),
+            ("Second Term", 2, t2_start, t2_end),
+            ("Third Term", 3, t3_start, t3_end),
+        ]
+
+    today = datetime.now(UTC).date()
+    active_order: int | None = None
+    if is_session_current:
+        if today < windows[1][2]:
+            active_order = 1
+        elif today < windows[2][2]:
+            active_order = 2
+        else:
+            active_order = 3
+
+    return [
+        AcademicTerm(
+            school_id=school_id,
+            academic_session_id=session.id,
+            name=name,
+            term_order=order,
+            start_date=t_start,
+            end_date=t_end,
+            is_current=(active_order == order),
+        )
+        for name, order, t_start, t_end in windows
+    ]
+
+
 async def create_session(
     db: AsyncSession,
     school_id: UUID,
@@ -561,13 +624,33 @@ async def create_session(
     )
     db.add(session)
     await db.flush()
+
+    auto_terms_created = 0
+    if req.auto_create_terms:
+        if req.is_current:
+            await _unset_current_terms(db, school_id)
+        for term in _build_default_nigerian_terms(
+            school_id,
+            session,
+            is_session_current=req.is_current,
+        ):
+            db.add(term)
+            auto_terms_created += 1
+        await db.flush()
+
     record_audit_log(
         db,
         audit,
         action="ACADEMIC_SESSION_CREATED",
         resource_type="AcademicSession",
         resource_id=session.id,
-        diff_payload={"after": {"name": name, "is_current": req.is_current}},
+        diff_payload={
+            "after": {
+                "name": name,
+                "is_current": req.is_current,
+                "auto_terms_created": auto_terms_created,
+            }
+        },
     )
     await _commit_or_conflict(
         db,
@@ -2313,6 +2396,39 @@ async def rollover_session(
             (g.academic_level_id, g.department_id, g.class_arm_id): g for g in target_groups
         }
 
+        teacher_mode = "NONE" if not req.copy_class_teachers else req.class_teacher_rollover_mode
+        advancing_teacher_by_key: dict[tuple[UUID, UUID | None, UUID], UUID] = {}
+        if teacher_mode == "ADVANCE_WITH_COHORT":
+            ordered_levels = (
+                (
+                    await db.execute(
+                        select(AcademicLevel)
+                        .where(
+                            AcademicLevel.school_id == school_id,
+                            AcademicLevel.deleted_at.is_(None),
+                        )
+                        .order_by(AcademicLevel.level_order.asc())
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            next_level_by_id = {
+                ordered_levels[idx].id: ordered_levels[idx + 1].id
+                for idx in range(len(ordered_levels) - 1)
+            }
+            for src_group in source_groups:
+                if src_group.class_teacher_id is None:
+                    continue
+                if src_group.class_teacher_id not in active_user_ids:
+                    skipped_inactive_teachers += 1
+                    continue
+                next_level_id = next_level_by_id.get(src_group.academic_level_id)
+                if next_level_id is not None:
+                    advancing_teacher_by_key[
+                        (next_level_id, src_group.department_id, src_group.class_arm_id)
+                    ] = src_group.class_teacher_id
+
         for src_group in source_groups:
             if (
                 src_group.academic_level_id not in active_level_ids
@@ -2329,17 +2445,20 @@ async def rollover_session(
                 src_group.department_id,
                 src_group.class_arm_id,
             )
+
+            resolved_teacher_id: UUID | None = None
+            if teacher_mode == "ADVANCE_WITH_COHORT":
+                resolved_teacher_id = advancing_teacher_by_key.get(key)
+            elif teacher_mode == "SAME_LEVEL" and src_group.class_teacher_id is not None:
+                if src_group.class_teacher_id in active_user_ids:
+                    resolved_teacher_id = src_group.class_teacher_id
+                else:
+                    skipped_inactive_teachers += 1
+
             existing_target = target_groups_by_key.get(key)
             if existing_target is not None:
-                if (
-                    req.copy_class_teachers
-                    and existing_target.class_teacher_id is None
-                    and src_group.class_teacher_id is not None
-                ):
-                    if src_group.class_teacher_id in active_user_ids:
-                        existing_target.class_teacher_id = src_group.class_teacher_id
-                    else:
-                        skipped_inactive_teachers += 1
+                if existing_target.class_teacher_id is None and resolved_teacher_id is not None:
+                    existing_target.class_teacher_id = resolved_teacher_id
                 group_map[src_group.id] = existing_target
                 class_groups_reused += 1
                 continue
@@ -2347,20 +2466,13 @@ async def rollover_session(
             if not req.copy_class_groups:
                 continue
 
-            teacher_id: UUID | None = None
-            if req.copy_class_teachers and src_group.class_teacher_id is not None:
-                if src_group.class_teacher_id in active_user_ids:
-                    teacher_id = src_group.class_teacher_id
-                else:
-                    skipped_inactive_teachers += 1
-
             new_group = ClassGroup(
                 school_id=school_id,
                 academic_session_id=target_session.id,
                 academic_level_id=src_group.academic_level_id,
                 department_id=src_group.department_id,
                 class_arm_id=src_group.class_arm_id,
-                class_teacher_id=teacher_id,
+                class_teacher_id=resolved_teacher_id,
                 display_name=src_group.display_name,
             )
             db.add(new_group)
@@ -2619,5 +2731,309 @@ async def rollover_session(
         class_subjects_reused=class_subjects_reused,
         teacher_assignments_created=teacher_assignments_created,
         skipped_inactive_teachers=skipped_inactive_teachers,
+        message=message,
+    )
+
+
+async def _load_elective_class_subjects_by_subject(
+    db: AsyncSession,
+    school_id: UUID,
+    class_group_id: UUID,
+) -> dict[UUID, UUID]:
+    from app.modules.subjects.models import ClassSubject, Subject, SubjectOffering
+
+    rows = (
+        await db.execute(
+            select(SubjectOffering.subject_id, ClassSubject.id)
+            .join(ClassSubject, ClassSubject.subject_offering_id == SubjectOffering.id)
+            .join(Subject, Subject.id == SubjectOffering.subject_id)
+            .where(
+                ClassSubject.school_id == school_id,
+                ClassSubject.class_group_id == class_group_id,
+                ClassSubject.deleted_at.is_(None),
+                SubjectOffering.deleted_at.is_(None),
+                Subject.deleted_at.is_(None),
+                Subject.is_elective.is_(True),
+            )
+        )
+    ).all()
+    return {subject_id: class_subject_id for subject_id, class_subject_id in rows}
+
+
+async def promote_class_group(
+    db: AsyncSession,
+    school_id: UUID,
+    source_class_group_id: UUID,
+    req: ClassGroupPromoteRequest,
+    current_user: Any,
+    audit: AuditContext,
+) -> ClassGroupPromoteResponse:
+    from app.modules.students.models import StudentEnrollment
+    from app.modules.subjects.models import (
+        ClassSubject,
+        StudentSubjectRegistration,
+        Subject,
+        SubjectOffering,
+    )
+    from app.modules.subjects.services import auto_register_compulsory_subjects
+
+    source_group = await _get_class_group(db, school_id, source_class_group_id)
+    await require_scoped_permission(
+        db,
+        current_user,
+        "students:enroll",
+        academic_level_id=source_group.academic_level_id,
+        department_id=source_group.department_id,
+        class_group_id=source_group.id,
+    )
+
+    target_session = await _get_session(db, school_id, req.target_session_id)
+    if target_session.id == source_group.academic_session_id:
+        raise ValidationException(
+            "Students can only be promoted into a different academic session. Please select the "
+            "next session."
+        )
+
+    if req.target_class_group_id is not None:
+        target_group = await _get_class_group(db, school_id, req.target_class_group_id)
+        if target_group.academic_session_id != target_session.id:
+            raise ValidationException(
+                "The selected destination class arm does not belong to the chosen target session."
+            )
+    else:
+        source_level = await _get_level(db, school_id, source_group.academic_level_id)
+        next_level = (
+            await db.execute(
+                select(AcademicLevel)
+                .where(
+                    AcademicLevel.school_id == school_id,
+                    AcademicLevel.level_order > source_level.level_order,
+                    AcademicLevel.deleted_at.is_(None),
+                )
+                .order_by(AcademicLevel.level_order.asc())
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+        if next_level is None:
+            raise ValidationException(
+                f"{source_group.display_name} is already at the highest class level. Graduating "
+                "classes cannot be auto-promoted to a higher level; please choose a specific "
+                "destination class arm or update graduating students individually."
+            )
+
+        target_group = (
+            await db.execute(
+                select(ClassGroup).where(
+                    ClassGroup.school_id == school_id,
+                    ClassGroup.academic_session_id == target_session.id,
+                    ClassGroup.academic_level_id == next_level.id,
+                    ClassGroup.department_id == source_group.department_id,
+                    ClassGroup.class_arm_id == source_group.class_arm_id,
+                    ClassGroup.deleted_at.is_(None),
+                )
+            )
+        ).scalar_one_or_none()
+        if target_group is None:
+            raise ResourceNotFoundException(
+                f"We couldn't find a matching destination class arm in {target_session.name} for "
+                f"{source_group.display_name}. Please run Session Rollover or create the next "
+                "class arm first."
+            )
+
+    active_enrollments = (
+        (
+            await db.execute(
+                select(StudentEnrollment).where(
+                    StudentEnrollment.school_id == school_id,
+                    StudentEnrollment.class_group_id == source_group.id,
+                    StudentEnrollment.enrollment_status == "ENROLLED",
+                    StudentEnrollment.deleted_at.is_(None),
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    if not active_enrollments:
+        raise ValidationException(
+            f"There are no active enrolled students in {source_group.display_name} to promote."
+        )
+
+    repeating_ids = set(req.repeating_student_enrollment_ids)
+    repeating_student_ids = set(req.repeating_student_ids)
+    repeat_target_group: ClassGroup | None = None
+    if repeating_ids or repeating_student_ids:
+        repeat_target_group = (
+            await db.execute(
+                select(ClassGroup).where(
+                    ClassGroup.school_id == school_id,
+                    ClassGroup.academic_session_id == target_session.id,
+                    ClassGroup.academic_level_id == source_group.academic_level_id,
+                    ClassGroup.department_id == source_group.department_id,
+                    ClassGroup.class_arm_id == source_group.class_arm_id,
+                    ClassGroup.deleted_at.is_(None),
+                )
+            )
+        ).scalar_one_or_none()
+        if repeat_target_group is None:
+            raise ResourceNotFoundException(
+                f"We couldn't find a matching {source_group.display_name} class arm in "
+                f"{target_session.name} for repeating students. Please run Session Rollover first."
+            )
+
+    student_ids = [e.student_id for e in active_enrollments]
+    already_enrolled_student_ids = set(
+        (
+            await db.execute(
+                select(StudentEnrollment.student_id).where(
+                    StudentEnrollment.school_id == school_id,
+                    StudentEnrollment.academic_session_id == target_session.id,
+                    StudentEnrollment.student_id.in_(student_ids),
+                    StudentEnrollment.deleted_at.is_(None),
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+
+    target_electives_by_subject: dict[UUID, UUID] = {}
+    repeat_electives_by_subject: dict[UUID, UUID] = {}
+    source_electives_by_enrollment: dict[UUID, list[tuple[UUID, str]]] = {}
+
+    if req.carry_forward_electives:
+        target_electives_by_subject = await _load_elective_class_subjects_by_subject(
+            db, school_id, target_group.id
+        )
+        if repeat_target_group is not None:
+            repeat_electives_by_subject = await _load_elective_class_subjects_by_subject(
+                db, school_id, repeat_target_group.id
+            )
+        enrollment_ids = [e.id for e in active_enrollments]
+        reg_rows = (
+            await db.execute(
+                select(
+                    StudentSubjectRegistration.student_enrollment_id,
+                    SubjectOffering.subject_id,
+                    StudentSubjectRegistration.subject_category,
+                )
+                .join(ClassSubject, ClassSubject.id == StudentSubjectRegistration.class_subject_id)
+                .join(SubjectOffering, SubjectOffering.id == ClassSubject.subject_offering_id)
+                .join(Subject, Subject.id == SubjectOffering.subject_id)
+                .where(
+                    StudentSubjectRegistration.school_id == school_id,
+                    StudentSubjectRegistration.student_enrollment_id.in_(enrollment_ids),
+                    StudentSubjectRegistration.is_active.is_(True),
+                    Subject.is_elective.is_(True),
+                )
+            )
+        ).all()
+        for enroll_id, subject_id, category in reg_rows:
+            source_electives_by_enrollment.setdefault(enroll_id, []).append((subject_id, category))
+
+    promoted_count = 0
+    repeated_count = 0
+    skipped_already_enrolled = 0
+    compulsory_registrations_created = 0
+    electives_carried_forward = 0
+
+    for enrollment in active_enrollments:
+        if enrollment.student_id in already_enrolled_student_ids:
+            skipped_already_enrolled += 1
+            continue
+
+        is_repeating = (
+            enrollment.id in repeating_ids or enrollment.student_id in repeating_student_ids
+        )
+        if is_repeating:
+            assert repeat_target_group is not None
+            dest_group = repeat_target_group
+            dest_electives = repeat_electives_by_subject
+            enrollment.enrollment_status = "REPEATING"
+            enrollment.promoted_to_class_group_id = dest_group.id
+            repeated_count += 1
+        else:
+            dest_group = target_group
+            dest_electives = target_electives_by_subject
+            enrollment.enrollment_status = "PROMOTED"
+            enrollment.promoted_to_class_group_id = dest_group.id
+            promoted_count += 1
+
+        next_enrollment = StudentEnrollment(
+            school_id=school_id,
+            student_id=enrollment.student_id,
+            academic_session_id=target_session.id,
+            class_group_id=dest_group.id,
+            enrollment_status="ENROLLED",
+        )
+        db.add(next_enrollment)
+        await db.flush()
+
+        comp_regs = await auto_register_compulsory_subjects(
+            db, school_id, next_enrollment, dest_group, audit
+        )
+        compulsory_registrations_created += len(comp_regs)
+
+        if req.carry_forward_electives and dest_electives:
+            for subject_id, subject_category in source_electives_by_enrollment.get(
+                enrollment.id, []
+            ):
+                target_cs_id = dest_electives.get(subject_id)
+                if target_cs_id is None:
+                    continue
+                db.add(
+                    StudentSubjectRegistration(
+                        school_id=school_id,
+                        student_enrollment_id=next_enrollment.id,
+                        class_subject_id=target_cs_id,
+                        subject_category=subject_category,
+                    )
+                )
+                electives_carried_forward += 1
+
+    record_audit_log(
+        db,
+        audit,
+        action="CLASS_GROUP_PROMOTED",
+        resource_type="ClassGroup",
+        resource_id=source_group.id,
+        diff_payload={
+            "target_session_id": str(target_session.id),
+            "target_class_group_id": str(target_group.id),
+            "promoted_count": promoted_count,
+            "repeated_count": repeated_count,
+            "skipped_already_enrolled": skipped_already_enrolled,
+            "compulsory_registrations_created": compulsory_registrations_created,
+            "electives_carried_forward": electives_carried_forward,
+        },
+    )
+    await _commit_or_conflict(
+        db,
+        message=(
+            "We couldn't complete promoting this class arm because one or more students already "
+            "have an enrollment in the target session."
+        ),
+        code="CLASS_GROUP_PROMOTION_CONFLICT",
+    )
+
+    message = (
+        f"Promoted {promoted_count} student(s) from {source_group.display_name} to "
+        f"{target_group.display_name} ({target_session.name})"
+    )
+    if repeated_count:
+        message += f", retained {repeated_count} repeating student(s)"
+    if electives_carried_forward:
+        message += f", and carried forward {electives_carried_forward} elective registration(s)"
+    message += "."
+
+    return ClassGroupPromoteResponse(
+        source_class_group_id=source_group.id,
+        target_class_group_id=target_group.id,
+        target_class_group_name=target_group.display_name,
+        promoted_count=promoted_count,
+        repeated_count=repeated_count,
+        skipped_already_enrolled=skipped_already_enrolled,
+        compulsory_registrations_created=compulsory_registrations_created,
+        electives_carried_forward=electives_carried_forward,
         message=message,
     )

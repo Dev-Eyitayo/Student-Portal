@@ -246,3 +246,28 @@ async def test_full_identity_and_onboarding_lifecycle():
         )
         assert res_inactive_login.status_code == 403
         assert "inactive" in res_inactive_login.json()["error"]["message"].lower()
+
+        # 13. Admin reactivates teacher and sends password reset link
+        res_reactivate = await client.post(
+            f"/api/v1/identity/users/{teacher_user_id}/reactivate",
+            headers=admin_headers,
+        )
+        assert res_reactivate.status_code == 200, res_reactivate.text
+        assert res_reactivate.json()["data"]["is_active"] is True
+
+        res_reset_send = await client.post(
+            f"/api/v1/identity/users/{teacher_user_id}/send-password-reset",
+            headers=admin_headers,
+        )
+        assert res_reset_send.status_code == 200, res_reset_send.text
+        assert "password reset link" in res_reset_send.json()["data"]["message"].lower()
+
+        # Teacher can log in again after reactivation
+        res_active_login = await client.post(
+            "/api/v1/identity/login",
+            json={
+                "email": f"teacher.{unique_id}@olivet-test.edu.ng",
+                "password": "TeacherStrongPassword2026!",
+            },
+        )
+        assert res_active_login.status_code == 200, res_active_login.text

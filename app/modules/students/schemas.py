@@ -55,6 +55,7 @@ class StudentCreateRequest(BaseModel):
     guardian_phone: str | None = Field(None, min_length=5, max_length=32)
     home_address: str | None = Field(None, max_length=500)
     enrollment_date: date
+    class_group_id: UUID | None = None
 
     @field_validator("guardian_phone", mode="before")
     @classmethod

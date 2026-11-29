@@ -1533,6 +1533,118 @@ async def deactivate_user(
     return user
 
 
+async def reactivate_user(
+    db: AsyncSession,
+    school_id: UUID,
+    target_user_id: UUID,
+    actor_id: UUID,
+    actor_ip: str = "0.0.0.0",
+) -> User:
+    stmt = (
+        select(User)
+        .options(selectinload(User.staff_profile))
+        .where(
+            and_(
+                User.id == target_user_id,
+                User.school_id == school_id,
+                User.deleted_at.is_(None),
+            )
+        )
+    )
+    user = (await db.execute(stmt)).scalar_one_or_none()
+    if not user:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="The specified user could not be found in your school.",
+        )
+    actor = await _get_actor_user(db, actor_id)
+    _assert_can_manage_target_user(actor, user)
+
+    user.is_active = True
+    if user.staff_profile:
+        user.staff_profile.employment_status = "ACTIVE"
+
+    await db.flush()
+    record_audit_log(
+        db,
+        AuditContext(school_id=school_id, actor_id=actor_id, actor_ip=actor_ip),
+        action="USER_REACTIVATED",
+        resource_type="User",
+        resource_id=user.id,
+        diff_payload={"after": {"is_active": True}},
+    )
+    await db.commit()
+    await db.refresh(user)
+    return user
+
+
+async def admin_send_password_reset(
+    db: AsyncSession,
+    school_id: UUID,
+    target_user_id: UUID,
+    actor_id: UUID,
+    actor_ip: str = "0.0.0.0",
+) -> User:
+    stmt = select(User).where(
+        and_(
+            User.id == target_user_id,
+            User.school_id == school_id,
+            User.deleted_at.is_(None),
+        )
+    )
+    user = (await db.execute(stmt)).scalar_one_or_none()
+    if not user:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="The specified user could not be found in your school.",
+        )
+    actor = await _get_actor_user(db, actor_id)
+    _assert_can_manage_target_user(actor, user)
+
+    if not user.is_active:
+        raise ValidationException(
+            "This account is currently inactive. Please reactivate the account before sending a password reset link."
+        )
+
+    from app.core.config import get_settings
+
+    settings = get_settings()
+    raw_token = secrets.token_urlsafe(32)
+    token_hash = hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
+    ttl_seconds = settings.PASSWORD_RESET_TOKEN_EXPIRE_MINUTES * 60
+
+    try:
+        redis = get_redis()
+        user_key = f"pwd_reset:user:{user.id}"
+        old_token_hash = await redis.get(user_key)
+        if old_token_hash:
+            await redis.delete(f"pwd_reset:token:{old_token_hash}")
+
+        token_key = f"pwd_reset:token:{token_hash}"
+        await redis.set(token_key, str(user.id), ex=ttl_seconds)
+        await redis.set(user_key, token_hash, ex=ttl_seconds)
+    except Exception as exc:
+        logger.exception("Failed to persist admin password reset token for user %s", user.id)
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="We couldn't generate a password reset link right now. Please try again in a moment.",
+        ) from exc
+
+    from app.modules.identity.tasks import send_password_reset_email
+
+    send_password_reset_email.delay(user.email, user.first_name, raw_token)
+    record_audit_log(
+        db,
+        AuditContext(school_id=school_id, actor_id=actor_id, actor_ip=actor_ip),
+        action="ADMIN_PASSWORD_RESET_SENT",
+        resource_type="User",
+        resource_id=user.id,
+        diff_payload={"after": {"email": user.email}},
+    )
+    await db.commit()
+    return user
+
+
 async def _get_role_permission_codes(
     db: AsyncSession, school_id: UUID, role: str
 ) -> tuple[list[str], bool]:

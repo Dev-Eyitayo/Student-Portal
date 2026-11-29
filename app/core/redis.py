@@ -1,3 +1,4 @@
+import asyncio
 import logging
 
 import redis.asyncio as aioredis
@@ -9,12 +10,22 @@ logger = logging.getLogger(__name__)
 settings = get_settings()
 
 _client: aioredis.Redis | None = None
+_client_loop: asyncio.AbstractEventLoop | None = None
 
 
 def get_redis() -> aioredis.Redis:
-    """Return the process-wide async Redis client, creating it on first use."""
-    global _client
-    if _client is not None:
+    """Return the async Redis client for the active event loop, recreating if loop changed."""
+    global _client, _client_loop
+    try:
+        current_loop: asyncio.AbstractEventLoop | None = asyncio.get_running_loop()
+    except RuntimeError:
+        current_loop = None
+
+    if (
+        _client is not None
+        and _client_loop is current_loop
+        and (current_loop is None or not current_loop.is_closed())
+    ):
         return _client
 
     kwargs: dict = {
@@ -28,6 +39,7 @@ def get_redis() -> aioredis.Redis:
         kwargs["ssl_cert_reqs"] = settings.REDIS_SSL_CERT_REQS
 
     _client = aioredis.from_url(settings.REDIS_URL, **kwargs)
+    _client_loop = current_loop
     return _client
 
 
@@ -38,7 +50,7 @@ async def init_redis() -> None:
 
 async def close_redis() -> None:
     """Close the shared Redis client during application shutdown."""
-    global _client
+    global _client, _client_loop
     if _client is None:
         return
     try:
@@ -47,3 +59,4 @@ async def close_redis() -> None:
         logger.warning("Failed to close the Redis client cleanly", exc_info=True)
     finally:
         _client = None
+        _client_loop = None

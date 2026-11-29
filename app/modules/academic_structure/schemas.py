@@ -1,5 +1,6 @@
 from datetime import date, datetime
 from enum import StrEnum
+from typing import Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -24,6 +25,7 @@ class SessionCreateRequest(BaseModel):
     start_date: date
     end_date: date
     is_current: bool = False
+    auto_create_terms: bool = False
 
     @model_validator(mode="after")
     def validate_dates(self) -> "SessionCreateRequest":
@@ -332,6 +334,7 @@ class SessionRolloverRequest(BaseModel):
     source_session_id: UUID
     copy_class_groups: bool = True
     copy_class_teachers: bool = True
+    class_teacher_rollover_mode: Literal["SAME_LEVEL", "ADVANCE_WITH_COHORT", "NONE"] = "SAME_LEVEL"
     copy_subject_offerings: bool = True
     copy_class_subjects: bool = True
     copy_subject_teachers: bool = True
@@ -350,4 +353,24 @@ class SessionRolloverResponse(BaseModel):
     class_subjects_reused: int = 0
     teacher_assignments_created: int = 0
     skipped_inactive_teachers: int = 0
+    message: str
+
+
+class ClassGroupPromoteRequest(BaseModel):
+    target_session_id: UUID
+    target_class_group_id: UUID | None = None
+    repeating_student_enrollment_ids: list[UUID] = Field(default_factory=list)
+    repeating_student_ids: list[UUID] = Field(default_factory=list)
+    carry_forward_electives: bool = True
+
+
+class ClassGroupPromoteResponse(BaseModel):
+    source_class_group_id: UUID
+    target_class_group_id: UUID
+    target_class_group_name: str
+    promoted_count: int = 0
+    repeated_count: int = 0
+    skipped_already_enrolled: int = 0
+    compulsory_registrations_created: int = 0
+    electives_carried_forward: int = 0
     message: str

@@ -399,3 +399,42 @@ async def test_student_tenant_isolation_and_permission_denial():
         )
         assert forbidden.status_code == 403
         assert forbidden.json()["error"]["code"] == "INSUFFICIENT_PERMISSIONS"
+
+
+@pytest.mark.asyncio
+async def test_create_student_with_class_group_enrolls_immediately():
+    suffix = uuid.uuid4().hex[:6]
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        _, token = await _create_school_and_admin(client, suffix)
+        headers = {"Authorization": f"Bearer {token}"}
+        _, class_group, _, _ = await _setup_class_group(
+            client,
+            headers,
+            session_name=f"2026/{suffix}",
+            start_date="2026-09-01",
+            end_date="2027-07-31",
+            level_code="JSS1",
+            level_order=1,
+            is_current=True,
+        )
+
+        student = await _post(
+            client,
+            "/api/v1/students",
+            {
+                "admission_number": f"OBHS/DIRECT/{suffix}",
+                "first_name": "Tobi",
+                "last_name": "Adelabu",
+                "date_of_birth": "2011-04-12",
+                "gender": "M",
+                "guardian_name": "Mrs Adelabu",
+                "guardian_email": f"direct.guardian.{suffix}@olivet-test.edu.ng",
+                "guardian_phone": "08031234568",
+                "enrollment_date": "2024-09-09",
+                "class_group_id": class_group["id"],
+            },
+            headers,
+        )
+        assert student["status"] == "ACTIVE"
+        assert student["current_class_name"] == class_group["display_name"]
