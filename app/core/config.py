@@ -29,7 +29,7 @@ class Settings(BaseSettings):
     ENVIRONMENT: str = "development"
     DEBUG: bool = True
     SQL_ECHO: bool = False
-    APP_NAME: str = "Olivet Academic Records Platform"
+    APP_NAME: str = "Olive Academic Records Platform"
     APP_URL: str = "http://localhost:8000"
 
     # Security
@@ -105,7 +105,7 @@ class Settings(BaseSettings):
     # Email Delivery (Provider-Agnostic)
     MAIL_PROVIDER: str = "console"
     MAIL_BASE_URL: str = "https://api.senviok.live"
-    MAIL_FROM_NAME: str = "Olivet Academic Records Platform"
+    MAIL_FROM_NAME: str = "Olive Academic Records Platform"
     DEFAULT_FROM_EMAIL: str = "records@olivet.edu.ng"
     MAIL_API_KEY: str | None = None
     MAIL_DOMAIN: str | None = None

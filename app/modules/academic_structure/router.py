@@ -18,6 +18,8 @@ from app.modules.academic_structure.schemas import (
     ArmResponse,
     ArmUpdateRequest,
     ClassGroupCreateRequest,
+    ClassGroupPromoteRequest,
+    ClassGroupPromoteResponse,
     ClassGroupResponse,
     ClassGroupUpdateRequest,
     DashboardAttentionItem,
@@ -687,6 +689,28 @@ async def update_class_group(
         build_audit_context(request, current_user),
     )
     return SuccessResponse[ClassGroupResponse](data=ClassGroupResponse.model_validate(class_group))
+
+
+@class_groups_router.post(
+    "/{class_group_id}/promote",
+    response_model=SuccessResponse[ClassGroupPromoteResponse],
+)
+async def promote_class_group(
+    class_group_id: UUID,
+    req: ClassGroupPromoteRequest,
+    request: Request,
+    current_user: User = Depends(get_current_authenticated_user),
+    db: AsyncSession = Depends(get_tenant_db),
+):
+    result = await services.promote_class_group(
+        db,
+        require_school_id(current_user),
+        class_group_id,
+        req,
+        current_user,
+        build_audit_context(request, current_user),
+    )
+    return SuccessResponse[ClassGroupPromoteResponse](data=result)
 
 
 @class_groups_router.delete(

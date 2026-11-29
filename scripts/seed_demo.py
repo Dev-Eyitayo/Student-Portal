@@ -521,6 +521,76 @@ async def seed_demo(*, reset: bool = False) -> None:
                 "Further Mathematics & Technical Drawing",
                 "ACTIVE",
             ),
+            (
+                "kemi.adebayo@olivet.edu.ng",
+                "Kemi",
+                "Adebayo",
+                "+2348035566780",
+                "TEACHER",
+                "OBHS/STF/017",
+                "Biology & Health Science",
+                "ACTIVE",
+            ),
+            (
+                "chinedu.okafor@olivet.edu.ng",
+                "Chinedu",
+                "Okafor",
+                "+2348035566781",
+                "TEACHER",
+                "OBHS/STF/018",
+                "Geography",
+                "ACTIVE",
+            ),
+            (
+                "hadiza.ibrahim@olivet.edu.ng",
+                "Hadiza",
+                "Ibrahim",
+                "+2348035566782",
+                "TEACHER",
+                "OBHS/STF/019",
+                "Government & History",
+                "ACTIVE",
+            ),
+            (
+                "bamidele.ogunleye@olivet.edu.ng",
+                "Bamidele",
+                "Ogunleye",
+                "+2348035566783",
+                "TEACHER",
+                "OBHS/STF/020",
+                "Chemistry",
+                "ACTIVE",
+            ),
+            (
+                "yetunde.fashola@olivet.edu.ng",
+                "Yetunde",
+                "Fashola",
+                "+2348035566784",
+                "TEACHER",
+                "OBHS/STF/021",
+                "English & Literature",
+                "ACTIVE",
+            ),
+            (
+                "daniel.akintola@olivet.edu.ng",
+                "Daniel",
+                "Akintola",
+                "+2348035566785",
+                "TEACHER",
+                "OBHS/STF/022",
+                "Mathematics",
+                "ACTIVE",
+            ),
+            (
+                "amina.yakubu@olivet.edu.ng",
+                "Amina",
+                "Yakubu",
+                "+2348035566786",
+                "TEACHER",
+                "OBHS/STF/023",
+                "Economics",
+                "ACTIVE",
+            ),
         ]
 
         staff_by_email: dict[str, User] = {}
@@ -713,6 +783,7 @@ async def seed_demo(*, reset: bool = False) -> None:
                     arm = arms_by_name[arm_letter]
                     key = (lvl.id, dept.id, arm.id)
                     cg = cgs_by_key.get(key)
+                    assigned_teacher_id = teachers[cg_idx].id if cg_idx < len(teachers) else None
                     if cg is None:
                         cg = ClassGroup(
                             school_id=school.id,
@@ -720,11 +791,13 @@ async def seed_demo(*, reset: bool = False) -> None:
                             academic_level_id=lvl.id,
                             department_id=dept.id,
                             class_arm_id=arm.id,
-                            class_teacher_id=teachers[cg_idx % len(teachers)].id,
+                            class_teacher_id=assigned_teacher_id,
                             display_name=f"{lvl.name} {dept.name} {arm.name}",
                         )
                         new_cgs.append(cg)
                         cgs_by_key[key] = cg
+                    else:
+                        cg.class_teacher_id = assigned_teacher_id
                     class_groups.append(cg)
                     cg_idx += 1
         if new_cgs:

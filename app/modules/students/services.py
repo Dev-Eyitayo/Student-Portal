@@ -533,6 +533,10 @@ async def create_student(
         address=req.home_address,
     )
 
+    class_group: ClassGroup | None = None
+    if req.class_group_id is not None:
+        class_group = await _get_active_class_group(db, school_id, req.class_group_id)
+
     student = Student(
         school_id=school_id,
         admission_number=admission_number,
@@ -546,7 +550,7 @@ async def create_student(
         guardian_phone=guardian.phone,
         home_address=req.home_address.strip() if req.home_address else guardian.address,
         enrollment_date=req.enrollment_date,
-        status="ADMITTED",
+        status="ACTIVE" if class_group is not None else "ADMITTED",
     )
     db.add(student)
     await db.flush()
@@ -559,6 +563,17 @@ async def create_student(
             is_primary=True,
         )
     )
+    if class_group is not None:
+        enrollment = StudentEnrollment(
+            school_id=school_id,
+            student_id=student.id,
+            academic_session_id=class_group.academic_session_id,
+            class_group_id=class_group.id,
+            enrollment_status="ENROLLED",
+        )
+        db.add(enrollment)
+        await db.flush()
+        await auto_register_compulsory_subjects(db, school_id, enrollment, class_group, audit)
     await db.flush()
     record_audit_log(
         db,
@@ -569,9 +584,10 @@ async def create_student(
         diff_payload={
             "after": {
                 "admission_number": admission_number,
-                "status": "ADMITTED",
+                "status": student.status,
                 "enrollment_date": req.enrollment_date,
                 "guardian_id": str(guardian.id),
+                **({"class_group_id": str(class_group.id)} if class_group is not None else {}),
             }
         },
     )
@@ -584,6 +600,8 @@ async def create_student(
     )
     await db.refresh(student)
     student.primary_guardian_id = guardian.id
+    if class_group is not None:
+        student.current_class_name = class_group.display_name
     return student
 
 

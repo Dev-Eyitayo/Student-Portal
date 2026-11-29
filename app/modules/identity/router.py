@@ -849,6 +849,63 @@ async def deactivate_user(
     )
 
 
+@router.post(
+    "/users/{user_id}/reactivate",
+    response_model=SuccessResponse[DeactivateUserResponse],
+    dependencies=[Depends(require_permission("users:manage"))],
+)
+async def reactivate_user(
+    user_id: UUID,
+    request: Request,
+    current_user: User = Depends(get_current_authenticated_user),
+    db: AsyncSession = Depends(get_tenant_db),
+):
+    """Reactivates a previously deactivated staff account in the caller's school."""
+    user = await services.reactivate_user(
+        db,
+        require_school_id(current_user),
+        user_id,
+        current_user.id,
+        _client_ip(request),
+    )
+    return SuccessResponse[DeactivateUserResponse](
+        data=DeactivateUserResponse(
+            user_id=user.id,
+            is_active=user.is_active,
+            message=(
+                f"The account for {user.first_name} {user.last_name} has been reactivated. "
+                "You can re-assign their classes or subjects whenever ready."
+            ),
+        )
+    )
+
+
+@router.post(
+    "/users/{user_id}/send-password-reset",
+    response_model=SuccessResponse[MessageResponse],
+    dependencies=[Depends(require_permission("users:manage"))],
+)
+async def admin_send_password_reset(
+    user_id: UUID,
+    request: Request,
+    current_user: User = Depends(get_current_authenticated_user),
+    db: AsyncSession = Depends(get_tenant_db),
+):
+    """Sends a password reset link to an active staff member in the caller's school."""
+    user = await services.admin_send_password_reset(
+        db,
+        require_school_id(current_user),
+        user_id,
+        current_user.id,
+        _client_ip(request),
+    )
+    return SuccessResponse[MessageResponse](
+        data=MessageResponse(
+            message=f"A password reset link has been sent to {user.email}.",
+        )
+    )
+
+
 @router.get(
     "/users",
     response_model=SuccessResponse[StaffDirectoryPageResponse],

@@ -530,7 +530,12 @@ async def calculate_term(
             "There are no class subjects available to calculate for this term."
         )
     class_groups = {class_group.id: class_group for _, class_group, _ in context}
-    await _require_computation_access(db, current_user, list(class_groups.values()))
+    await _require_computation_access(
+        db,
+        current_user,
+        list(class_groups.values()),
+        allow_form_master=req.class_group_id is not None,
+    )
     (
         students_inputs,
         student_metadata,
@@ -541,6 +546,22 @@ async def calculate_term(
     if not students_inputs:
         raise ValidationException(
             "There are no registered students available to calculate for this term."
+        )
+    pending_subjects = sorted(
+        {
+            subj.subject_name
+            for subjs in students_inputs.values()
+            for subj in subjs
+            if any(a.score_status == "PENDING" for a in subj.assessments)
+        }
+    )
+    if pending_subjects:
+        preview = ", ".join(pending_subjects[:3])
+        extra = f" and {len(pending_subjects) - 3} more" if len(pending_subjects) > 3 else ""
+        raise ValidationException(
+            "Results cannot be computed yet because some students still have pending scores in "
+            f"{preview}{extra}. Please enter their scores (or mark them as absent or exempt) "
+            "before computing."
         )
     student_categories = await _load_student_categories(db, school_id, context, student_metadata)
     calculation = engine.compute_term_results(

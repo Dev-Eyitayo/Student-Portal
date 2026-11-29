@@ -1,7 +1,6 @@
 import asyncio
 import base64
 import logging
-from html import escape
 from typing import Any
 from uuid import UUID
 
@@ -12,6 +11,11 @@ from app.core.database import (
     async_session_factory,
     reset_tenant_scope,
     set_tenant_scope,
+)
+from app.core.email_templates import (
+    build_password_changed_alert_email,
+    build_password_reset_email,
+    build_staff_invitation_email,
 )
 from app.core.mail import EmailDeliveryError, mail_client
 from app.core.redis import close_redis, get_redis
@@ -44,17 +48,16 @@ def send_staff_invitation_email(
 ) -> dict[str, Any]:
     app_url = get_settings().APP_URL.rstrip("/")
     invite_url = f"{app_url}/invite?token={invitation_token}"
-    safe_name = escape(first_name)
-    safe_school = escape(school_name)
-    html = (
-        f"<p>Hello {safe_name},</p>"
-        f"<p>You have been invited to join <strong>{safe_school}</strong> on Olivet.</p>"
-        f'<p><a href="{escape(invite_url)}">Accept your invitation</a> (valid for 72 hours).</p>'
+    subject, html = build_staff_invitation_email(
+        first_name=first_name,
+        school_name=school_name,
+        invite_url=invite_url,
+        app_url=app_url,
     )
     message_id = mail_client.send_sync(
         to_email=email,
         to_name=first_name,
-        subject=f"You are invited to {school_name}",
+        subject=subject,
         html=html,
     )
     return {"status": "sent", "email": email, "message_id": message_id}
@@ -74,23 +77,20 @@ def send_password_reset_email(
     reset_token: str,
 ) -> dict[str, Any]:
     settings = get_settings()
-    reset_base_url = (
-        settings.FRONTEND_RESET_PASSWORD_URL or f"{settings.APP_URL.rstrip('/')}/reset-password"
-    )
+    app_url = settings.APP_URL.rstrip("/")
+    reset_base_url = settings.FRONTEND_RESET_PASSWORD_URL or f"{app_url}/reset-password"
     sep = "&" if "?" in reset_base_url else "?"
     reset_url = f"{reset_base_url}{sep}token={reset_token}"
-    safe_name = escape(first_name)
-    html = (
-        f"<p>Hello {safe_name},</p>"
-        f"<p>We received a request to reset the password for your account.</p>"
-        f'<p><a href="{escape(reset_url)}">Reset your password</a></p>'
-        f"<p>This link will expire in {settings.PASSWORD_RESET_TOKEN_EXPIRE_MINUTES} minutes. "
-        f"If you did not request this, please disregard this email.</p>"
+    subject, html = build_password_reset_email(
+        first_name=first_name,
+        reset_url=reset_url,
+        expire_minutes=settings.PASSWORD_RESET_TOKEN_EXPIRE_MINUTES,
+        app_url=app_url,
     )
     message_id = mail_client.send_sync(
         to_email=email,
         to_name=first_name,
-        subject="Password Reset Request",
+        subject=subject,
         html=html,
     )
     return {"status": "sent", "email": email, "message_id": message_id}
@@ -108,17 +108,15 @@ def send_password_changed_alert_email(
     email: str,
     first_name: str,
 ) -> dict[str, Any]:
-    safe_name = escape(first_name)
-    html = (
-        f"<p>Hello {safe_name},</p>"
-        f"<p>The password for your account was recently changed.</p>"
-        f"<p>If you made this change, you can safely ignore this notification. "
-        f"If you did not change your password, please contact your school administrator or academic officer immediately.</p>"
+    app_url = get_settings().APP_URL.rstrip("/")
+    subject, html = build_password_changed_alert_email(
+        first_name=first_name,
+        app_url=app_url,
     )
     message_id = mail_client.send_sync(
         to_email=email,
         to_name=first_name,
-        subject="Security Alert: Password Changed",
+        subject=subject,
         html=html,
     )
     return {"status": "sent", "email": email, "message_id": message_id}
