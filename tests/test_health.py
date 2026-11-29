@@ -13,7 +13,7 @@ async def test_health_check_endpoint():
         data = response.json()
         assert data["success"] is True
         assert data["data"]["status"] == "healthy"
-        assert "Olivet" in data["data"]["app"]
+        assert "Olive" in data["data"]["app"]
 
 
 @pytest.mark.asyncio
