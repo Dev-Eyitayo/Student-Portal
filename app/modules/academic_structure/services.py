@@ -1696,6 +1696,71 @@ async def update_class_group(
     if req.display_name is not None:
         class_group.display_name = req.display_name.strip()
 
+    if (
+        "assigned_class_subject_ids" in req.model_fields_set
+        and req.assigned_class_subject_ids is not None
+    ):
+        from app.modules.subjects.models import ClassSubject, TeacherAssignment
+        from app.modules.subjects.services import _assign_teacher_to_class_subject
+
+        requested_ids = list(dict.fromkeys(req.assigned_class_subject_ids))
+        if requested_ids and class_group.class_teacher_id is None:
+            raise ValidationException(
+                "Please select a Class Teacher before choosing subjects for them to teach."
+            )
+
+        if class_group.class_teacher_id is not None:
+            teacher_user = await db.get(User, class_group.class_teacher_id)
+            if teacher_user is None or teacher_user.deleted_at is not None:
+                raise ResourceNotFoundException("Teacher", str(class_group.class_teacher_id))
+
+            arm_subjects = (
+                (
+                    await db.execute(
+                        select(ClassSubject).where(
+                            ClassSubject.school_id == school_id,
+                            ClassSubject.class_group_id == class_group.id,
+                            ClassSubject.deleted_at.is_(None),
+                        )
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            arm_subjects_by_id = {cs.id: cs for cs in arm_subjects}
+            invalid_ids = [cs_id for cs_id in requested_ids if cs_id not in arm_subjects_by_id]
+            if invalid_ids:
+                raise ValidationException(
+                    "One or more selected subjects do not belong to this class arm."
+                )
+
+            requested_set = set(requested_ids)
+            for cs_id in requested_ids:
+                await _assign_teacher_to_class_subject(
+                    db, school_id, arm_subjects_by_id[cs_id], teacher_user, current_user.id
+                )
+
+            unticked_ids = [cs_id for cs_id in arm_subjects_by_id if cs_id not in requested_set]
+            if unticked_ids:
+                existing_assignments = (
+                    (
+                        await db.execute(
+                            select(TeacherAssignment).where(
+                                TeacherAssignment.school_id == school_id,
+                                TeacherAssignment.teacher_id == teacher_user.id,
+                                TeacherAssignment.class_subject_id.in_(unticked_ids),
+                                TeacherAssignment.is_active.is_(True),
+                                TeacherAssignment.deleted_at.is_(None),
+                            )
+                        )
+                    )
+                    .scalars()
+                    .all()
+                )
+                for assignment in existing_assignments:
+                    assignment.is_active = False
+                    assignment.end_date = date.today()
+
     await db.flush()
     record_audit_log(
         db,

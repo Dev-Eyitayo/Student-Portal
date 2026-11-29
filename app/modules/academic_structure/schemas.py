@@ -178,6 +178,7 @@ class ClassGroupCreateRequest(BaseModel):
 class ClassGroupUpdateRequest(BaseModel):
     display_name: str | None = Field(None, min_length=1, max_length=128)
     class_teacher_id: UUID | None = None
+    assigned_class_subject_ids: list[UUID] | None = None
 
 
 class StructureTemplateApplyRequest(BaseModel):

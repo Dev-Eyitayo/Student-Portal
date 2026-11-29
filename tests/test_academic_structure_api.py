@@ -632,3 +632,35 @@ async def test_session_auto_terms_teacher_cohort_rollover_and_class_arm_promotio
         assert promo["repeated_count"] == 1
         assert promo["compulsory_registrations_created"] == 2
         assert promo["electives_carried_forward"] == 1
+
+        # 6. Assign class teacher + tick subjects they should teach in one call
+        cg1_subjects_before = (
+            await client.get(
+                f"/api/v1/structure/class-groups/{cg1['id']}/subjects",
+                headers=headers,
+            )
+        ).json()["data"]
+        eng_cs = next(s for s in cg1_subjects_before if s["subject_id"] == comp_subj["id"])
+        dpr_cs = next(s for s in cg1_subjects_before if s["subject_id"] == elec_subj["id"])
+
+        patch_res = await client.patch(
+            f"/api/v1/structure/class-groups/{cg1['id']}",
+            json={
+                "class_teacher_id": teacher_id,
+                "assigned_class_subject_ids": [eng_cs["class_subject_id"]],
+            },
+            headers=headers,
+        )
+        assert patch_res.status_code == 200, patch_res.text
+
+        cg1_subjects_after = (
+            await client.get(
+                f"/api/v1/structure/class-groups/{cg1['id']}/subjects",
+                headers=headers,
+            )
+        ).json()["data"]
+        eng_after = next(s for s in cg1_subjects_after if s["subject_id"] == comp_subj["id"])
+        dpr_after = next(s for s in cg1_subjects_after if s["subject_id"] == elec_subj["id"])
+        assert [t["teacher_id"] for t in eng_after["teachers"]] == [teacher_id]
+        assert dpr_after["teachers"] == []
+        assert dpr_cs["class_subject_id"] != eng_cs["class_subject_id"]
