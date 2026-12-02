@@ -127,6 +127,19 @@ class NotifyTermResultsRequest(BaseModel):
 class NotifyTermResultsResponse(BaseModel):
     academic_term_id: UUID
     notifications_queued: int
+    skipped_withheld: int = 0
+    message: str
+
+
+class BulkReportCardHoldRequest(BaseModel):
+    report_card_ids: list[UUID] = Field(..., min_length=1)
+    is_withheld: bool
+    withheld_reason: str | None = Field(None, max_length=255)
+
+
+class BulkReportCardHoldResponse(BaseModel):
+    updated_count: int
+    is_withheld: bool
     message: str
 
 
@@ -147,6 +160,9 @@ class ReportCardListItem(BaseModel):
     teacher_comment: str | None = None
     principal_comment: str | None = None
     publication_status: str
+    is_withheld: bool = False
+    withheld_reason: str | None = None
+    withheld_at: datetime | None = None
 
 
 class ReportCardListSummary(BaseModel):
@@ -154,6 +170,7 @@ class ReportCardListSummary(BaseModel):
     class_average: str | None = None
     pass_rate: float | None = None
     term_status: str
+    withheld_count: int = 0
 
 
 class ReportCardListResponse(BaseModel):

@@ -1,5 +1,5 @@
 from datetime import date
-from typing import Optional
+from typing import Any, Optional
 from uuid import UUID
 
 from sqlalchemy import (
@@ -12,6 +12,7 @@ from sqlalchemy import (
     String,
     text,
 )
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.modules.common.models import Base, TenantMixin, TimestampMixin, generate_uuid7
@@ -192,6 +193,11 @@ class ClassGroup(Base, TenantMixin, TimestampMixin):
         ForeignKey("users.id", ondelete="SET NULL"), nullable=True
     )
     display_name: Mapped[str] = mapped_column(String(128), nullable=False)
+    promotion_status: Mapped[str] = mapped_column(
+        String(24), default="IDLE", server_default="IDLE", nullable=False
+    )  # IDLE | QUEUED | RUNNING | COMPLETED | FAILED
+    promotion_task_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    promotion_summary: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
 
     __table_args__ = (
         Index(

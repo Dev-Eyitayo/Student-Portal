@@ -415,6 +415,106 @@ async def test_attendance_marking_summary_and_report_card_verification_lifecycle
         assert notify_resp.status_code == 202, notify_resp.text
         assert notify_resp.json()["data"]["notifications_queued"] == 1
 
+        # Hold published report card (e.g. owing school fees)
+        hold_resp = await client.post(
+            "/api/v1/publication/report-cards/bulk-hold",
+            json={
+                "report_card_ids": [card_id],
+                "is_withheld": True,
+                "withheld_reason": "Outstanding school fees",
+            },
+            headers=headers,
+        )
+        assert hold_resp.status_code == 200, hold_resp.text
+        assert hold_resp.json()["data"]["updated_count"] == 1
+        assert hold_resp.json()["data"]["is_withheld"] is True
+
+        # Report card list reflects withheld_count and item hold state
+        rc_list = (
+            await client.get(
+                f"/api/v1/publication/report-cards?academic_term_id={term_id}",
+                headers=headers,
+            )
+        ).json()["data"]
+        assert rc_list["summary"]["withheld_count"] == 1
+        assert rc_list["items"][0]["is_withheld"] is True
+        assert rc_list["items"][0]["withheld_reason"] == "Outstanding school fees"
+
+        # Verification is blocked while withheld (even if previously cached)
+        held_verify = await client.get(
+            f"/api/v1/results/verify/{result_token}?dob={dob_str}",
+        )
+        assert held_verify.status_code == 403, held_verify.text
+        assert "on hold" in held_verify.json()["error"]["message"].lower()
+        assert "outstanding school fees" in held_verify.json()["error"]["message"].lower()
+
+        # Notification sending skips withheld students
+        notify_held = await client.post(
+            "/api/v1/publication/notify-term",
+            json={"academic_term_id": term_id, "result_links": links},
+            headers=headers,
+        )
+        assert notify_held.status_code == 202, notify_held.text
+        assert notify_held.json()["data"]["notifications_queued"] == 0
+        assert notify_held.json()["data"]["skipped_withheld"] == 1
+
+        # Teacher without reports:publish cannot hold/release; cross-tenant gets 404
+        from app.core.security import hash_password
+        from app.modules.identity.models import User
+
+        teacher_email = f"class.teacher.{suffix}@olivet-test.edu.ng"
+        async with async_session_factory() as session:
+            session.add(
+                User(
+                    school_id=uuid.UUID(school_id),
+                    email=teacher_email,
+                    password_hash=hash_password("TeacherPassword123!"),
+                    first_name="Tunde",
+                    last_name="Ade",
+                    role="TEACHER",
+                    is_active=True,
+                )
+            )
+            await session.commit()
+
+        teacher_login = await client.post(
+            "/api/v1/identity/login",
+            json={
+                "email": teacher_email,
+                "password": "TeacherPassword123!",
+            },
+        )
+        assert teacher_login.status_code == 200, teacher_login.text
+        t_headers = {"Authorization": f"Bearer {teacher_login.json()['data']['access_token']}"}
+        denied_hold = await client.post(
+            "/api/v1/publication/report-cards/bulk-hold",
+            json={"report_card_ids": [card_id], "is_withheld": False},
+            headers=t_headers,
+        )
+        assert denied_hold.status_code == 403
+
+        _, other_headers = await _register_and_login(client, f"cross{suffix}")
+        cross_hold = await client.post(
+            "/api/v1/publication/report-cards/bulk-hold",
+            json={"report_card_ids": [card_id], "is_withheld": False},
+            headers=other_headers,
+        )
+        assert cross_hold.status_code == 404
+
+        # Release hold after clearance and confirm verification + notification work again
+        release_resp = await client.post(
+            "/api/v1/publication/report-cards/bulk-hold",
+            json={"report_card_ids": [card_id], "is_withheld": False},
+            headers=headers,
+        )
+        assert release_resp.status_code == 200, release_resp.text
+        assert release_resp.json()["data"]["is_withheld"] is False
+
+        released_verify = await client.get(
+            f"/api/v1/results/verify/{result_token}?dob={dob_str}",
+        )
+        assert released_verify.status_code == 200, released_verify.text
+
 
 @pytest.mark.asyncio
 async def test_teacher_and_class_discovery_endpoints(seed_permissions_fixture):

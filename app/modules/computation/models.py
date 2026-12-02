@@ -13,6 +13,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -121,6 +122,14 @@ class TermReportCard(Base, TenantMixin, TimestampMixin):
         String(32), default="DRAFT", nullable=False
     )  # 'DRAFT', 'APPROVED', 'PUBLISHED'
     published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    is_withheld: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=text("false"), nullable=False
+    )
+    withheld_reason: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    withheld_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    withheld_by_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
     frozen_config_snapshot: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
 
     __table_args__ = (

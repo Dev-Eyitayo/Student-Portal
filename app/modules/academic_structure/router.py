@@ -1,9 +1,11 @@
 from datetime import date
 from uuid import UUID
 
+from celery.result import AsyncResult
 from fastapi import APIRouter, Depends, Query, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.celery_app import celery_app
 from app.core.dependencies import (
     build_audit_context,
     get_current_authenticated_user,
@@ -18,8 +20,9 @@ from app.modules.academic_structure.schemas import (
     ArmResponse,
     ArmUpdateRequest,
     ClassGroupCreateRequest,
+    ClassGroupPromoteJobResponse,
+    ClassGroupPromoteJobStatusResponse,
     ClassGroupPromoteRequest,
-    ClassGroupPromoteResponse,
     ClassGroupResponse,
     ClassGroupUpdateRequest,
     DashboardAttentionItem,
@@ -42,6 +45,7 @@ from app.modules.academic_structure.schemas import (
     TermResponse,
     TermUpdateRequest,
 )
+from app.modules.academic_structure.tasks import promote_class_group_task
 from app.modules.common.schemas import MessageResponse, Page, SuccessResponse
 from app.modules.identity.models import User
 from app.modules.students import attendance_services
@@ -693,7 +697,8 @@ async def update_class_group(
 
 @class_groups_router.post(
     "/{class_group_id}/promote",
-    response_model=SuccessResponse[ClassGroupPromoteResponse],
+    response_model=SuccessResponse[ClassGroupPromoteJobResponse],
+    status_code=status.HTTP_202_ACCEPTED,
 )
 async def promote_class_group(
     class_group_id: UUID,
@@ -702,15 +707,73 @@ async def promote_class_group(
     current_user: User = Depends(get_current_authenticated_user),
     db: AsyncSession = Depends(get_tenant_db),
 ):
-    result = await services.promote_class_group(
-        db,
-        require_school_id(current_user),
-        class_group_id,
-        req,
-        current_user,
-        build_audit_context(request, current_user),
+    school_id = require_school_id(current_user)
+    # Fail fast on a missing class group or insufficient permission before queuing;
+    # everything else (including the heavy per-student work) runs in the task.
+    class_group = await services.get_promotable_class_group(
+        db, school_id, class_group_id, current_user
     )
-    return SuccessResponse[ClassGroupPromoteResponse](data=result)
+
+    if celery_app.conf.task_always_eager:
+        result = await services.promote_class_group(
+            db,
+            school_id,
+            class_group_id,
+            req,
+            current_user,
+            build_audit_context(request, current_user),
+        )
+        class_group.promotion_status = "COMPLETED"
+        class_group.promotion_summary = result.model_dump(mode="json")
+        await db.commit()
+        task_id = f"eager-{class_group.id}"
+    else:
+        client_ip = request.client.host if request.client else "0.0.0.0"
+        class_group.promotion_status = "QUEUED"
+        await db.commit()
+        task = promote_class_group_task.delay(
+            str(school_id),
+            str(class_group_id),
+            str(current_user.id),
+            client_ip,
+            req.model_dump(mode="json"),
+        )
+        class_group.promotion_task_id = task.id
+        await db.commit()
+        task_id = task.id
+
+    return SuccessResponse[ClassGroupPromoteJobResponse](
+        data=ClassGroupPromoteJobResponse(
+            class_group_id=class_group.id,
+            task_id=task_id,
+            promotion_status=class_group.promotion_status,
+        )
+    )
+
+
+@class_groups_router.get(
+    "/{class_group_id}/jobs/{task_id}",
+    response_model=SuccessResponse[ClassGroupPromoteJobStatusResponse],
+)
+async def get_promotion_job_status(
+    class_group_id: UUID,
+    task_id: str,
+    current_user: User = Depends(get_current_authenticated_user),
+    db: AsyncSession = Depends(get_tenant_db),
+):
+    class_group = await services.get_promotable_class_group(
+        db, require_school_id(current_user), class_group_id, current_user
+    )
+    async_res = AsyncResult(task_id, app=celery_app)
+    return SuccessResponse[ClassGroupPromoteJobStatusResponse](
+        data=ClassGroupPromoteJobStatusResponse(
+            class_group_id=class_group.id,
+            task_id=task_id,
+            state=async_res.state,
+            promotion_status=class_group.promotion_status,
+            promotion_summary=class_group.promotion_summary,
+        )
+    )
 
 
 @class_groups_router.delete(

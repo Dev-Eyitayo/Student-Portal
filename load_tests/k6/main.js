@@ -5,6 +5,8 @@ import { executeTermComputation } from "./scenarios/term_computation.js";
 import { executeResultDaySpike } from "./scenarios/result_day_spike.js";
 import { executeBackgroundJobs } from "./scenarios/background_jobs.js";
 import { executeLoginStorm } from "./scenarios/login_storm.js";
+import { executeBroadsheetMarkBookExport } from "./scenarios/broadsheet_mark_book_export.js";
+import { executePromotionRush } from "./scenarios/promotion_rush.js";
 
 const manifestData = new SharedArray("seed_manifest", function () {
   const raw = open("./fixtures/seed_manifest.json");
@@ -34,4 +36,12 @@ export function runBackgroundJobs() {
 
 export function runLoginStorm() {
   executeLoginStorm(manifestData[0]);
+}
+
+export function runBroadsheetMarkBookExport() {
+  executeBroadsheetMarkBookExport(manifestData[0]);
+}
+
+export function runPromotionRush() {
+  executePromotionRush(manifestData[0]);
 }

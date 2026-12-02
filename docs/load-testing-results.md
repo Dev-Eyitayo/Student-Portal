@@ -88,3 +88,44 @@ If **PostgreSQL, Redis, FastAPI, and Celery all run on the same 4 GB VPS** (typi
 3. **Avoid full-school synchronous `calculate-term`** during peak hours—run per `class_group_id` or offload to Celery.
 4. **Stagger `notify-term` dispatches** by level/class on result day so parent verification traffic stays under `20–25 RPS`.
 5. **Best single upgrade when growing beyond 5 schools:** Move PostgreSQL to a managed instance with PgBouncer (`-pooler`) so the 4 GB VPS only runs FastAPI + Celery + Redis.
+
+---
+
+## 4. Pass 4: Coverage Expansion for Post-Pass-3 Features (2026-12-02)
+
+Five feature PRs (#26–#30, Nov 26–29) plus uncommitted report-card-withholding work landed after Pass 3 and were never exercised by this suite: `broadsheet/export`, `mark-book/export`, session `promote`, and the `is_withheld` check in `verify_result_token`. This pass adds `scenarios/broadsheet_mark_book_export.js` and `scenarios/promotion_rush.js`, extends `seed_load_test.py` with a mirrored promotion-target session and a withheld report card, and re-runs against the same 4-worker local setup as Pass 3 (5 schools, 100 students/school).
+
+### 4.1 Seeder bug found and fixed: `--reset` was silently broken
+
+`--reset` hard-deleted `LOAD-*` schools, but every seeded school has a `PUBLISHED` First Term. `trg_term_report_cards_published_immutable` / `trg_subject_results_published_immutable` (`alembic/versions/a7c3e9f2b6d4`) unconditionally block `DELETE` on `PUBLISHED` rows — there is no super-admin bypass, and the app's DB role isn't the table owner, so it can't disable the triggers either. This is the platform's own "zero hard deletion of published records" guarantee (AGENTS.md invariant #7) working correctly; it just means `--reset` could never have actually worked a second time since the trigger was added (2026-11-18). Pass 1–3 never hit it because each ran once against a freshly created, never-reset set of `LOAD-*` schools.
+
+Fix: `--reset` now deactivates (`is_active=False`) previous `LOAD-*` schools instead of deleting them, and every run gets a fresh `official_code`/`slug`/admin-and-teacher-email via a random `run_id` suffix, so it never collides with a prior (deactivated, not removed) run. Old load-test batches accumulate in the database; periodically recreate the local Postgres container/volume if that becomes a disk concern.
+
+### 4.2 New endpoint results
+
+| Endpoint | Scenario | Concurrency | Result |
+| :--- | :--- | :--- | :--- |
+| `GET /computation/broadsheet/export` (class/level/school scope) + `GET /assessments/mark-book/export` (subject/all-arms scope) | `broadsheet_mark_book_export` | 8 VUs, 3m | 0% errors, all checks passed. `group:exports` `avg=1.98s`, `p(95)=4.28s`, `max=7.04s` on a 500-student/5-school dataset. Concurrent `export_broadsheet_school` calls (whole-school, no `class_group_id`) measurably starved other workers: `endpoint:login` `p(95)` rose to `2.27s` against its `600ms` SLO, breaching the threshold with only 8 VUs active. |
+| `POST /structure/class-groups/{id}/promote` (before fix) | `promotion_rush` | 20 VUs, 1 iteration each (one call per class arm, no two VUs hit the same arm) | 0% errors, but `group:promotion` `avg=24.18s` overall, `p(95)=49.13s`, `max=49.85s` — a **~20x** breach of the `2.5s` p95 SLO. An isolated single call (no concurrency) for one 25-student arm alone took **4.46s**, confirming the per-student `await db.flush()` + `auto_register_compulsory_subjects()` loop flagged in `docs/load-testing-plan.md` §2.4 is the root cause, not DB pool contention. |
+| `POST /structure/class-groups/{id}/promote` (after fix) | `promotion_rush` | same as above | Fixed in `app/modules/academic_structure/services.py` (`promote_class_group`) and `app/modules/subjects/services.py` (new `get_compulsory_class_subjects` helper): compulsory-subject lookups are now fetched once per destination class group instead of once per student, and all `StudentEnrollment`/`StudentSubjectRegistration` rows are built in memory and flushed twice total (not twice per student). Isolated single call: **4.46s → 1.1s**. 20-VU concurrent rush: `group:promotion` `avg=7.49s`, `p(95)=9.93s`, `max=10.4s` — still above the placeholder `2.5s` SLO, but the remaining latency now tracks `endpoint:login` (`p(95)=9.35s` at the same 20-way concurrency) rather than scaling with student count, i.e. it's ordinary resource contention on a 4-worker/local-Postgres box, not the O(N) algorithm. Moving it to Celery (as already recommended for `calculate-term`) is still the right call before a real multi-arm rollout. |
+| `GET /results/verify/{token}` on a withheld card | re-used in `result_day_spike`'s existing token pool via the manifest's new `is_withheld` flag | single request | Correctly returns `403` with the human-readable hold message; `0.3s`, no SLO regression observed from the added `School` lookup. |
+
+### 4.3 Verdict
+
+- **`promote_class_group`'s N+1 write pattern is fixed** (4.46s → 1.1s uncontended, ~5x better under a 20-way concurrent rush).
+- **`broadsheet/export` and `mark-book/export` reproduce the known "heavy synchronous read" class of risk** and additionally measurably degrade concurrent, unrelated traffic (login) even at low concurrency, because XLSX generation blocks a worker process for seconds. Full-school/full-level scope (no `class_group_id`) should either require a tighter permission/rate-limit, move to Celery + signed-URL download, or both.
+- Everything else introduced in #26–#30 (guardians, medical profiles, staff lifecycle, TESCOM per-category grading) remains untested by this suite; it's lower-concurrency admin tooling and is a reasonable lower priority for a future pass.
+
+---
+
+## 5. Pass 5: `promote_class_group` moved to Celery (2026-12-02)
+
+`promote_class_group` is now dispatched the same way as `timetable/generate`: `POST .../class-groups/{id}/promote` fetches and permission-checks the class group synchronously (fast 404/403), then returns `202` with a `task_id` and `promotion_status=QUEUED` instead of running the promotion inline. The actual work runs in a new `app.modules.academic_structure.tasks.promote_class_group_task` (queue `default`), and `GET .../class-groups/{id}/jobs/{task_id}` polls it — merging Celery's `AsyncResult.state` with `ClassGroup.promotion_status`/`promotion_summary`, persisted via three new columns on `class_groups` (migration `e36d83520e93`).
+
+Re-ran `promotion_rush` with a real Celery worker (`--concurrency=2`) consuming the `default` queue:
+
+- The `POST .../promote` call itself (`group:promotion`) now only does the lightweight fetch/permission-check/dispatch: `avg=1.91s`, `p(95)=3.3s` at 20-way concurrency — slower than it should be on this 4-worker dev box, but that's ordinary DB/connection-pool contention shared with concurrent `login` calls (`p(95)=4.28s` at the same concurrency), not the promotion algorithm; it no longer scales with student count.
+- All 20 jobs reached `COMPLETED` with 0% errors. Celery worker logs show each individual promotion job (25 students, with electives carried forward where applicable) completing in **1.1–1.7s**, consistent with the Pass 4 fixed-algorithm numbers. With `--concurrency=2`, the 20 queued jobs drained in ~20s wall-clock — a capacity knob (worker concurrency / worker count), not an application bottleneck, and critically: this time no longer blocks any FastAPI worker or degrades unrelated HTTP traffic while it runs.
+- `promotion_rush`'s k6 scenario (`load_tests/k6/scenarios/promotion_rush.js`) was updated to queue-then-poll rather than expect a synchronous `200`, matching `background_jobs.js`'s existing poll pattern for timetable generation.
+
+This closes out the `promote_class_group` finding from Pass 4: it's now both fast per-request and safely decoupled from the request/response cycle for a real "promote the whole school" rollout.
