@@ -14,6 +14,10 @@ export const THRESHOLDS = {
   "http_req_duration{group:bulk_writes}": ["p(95)<800", "p(99)<1500"],
   "http_req_duration{group:heavy_compute}": ["p(95)<2500", "p(99)<5000"],
   "http_req_duration{group:public_verify}": ["p(95)<200", "p(99)<400"],
+  "http_req_failed{group:exports}": ["rate<0.01"],
+  "http_req_duration{group:exports}": ["p(95)<6000", "p(99)<12000"],
+  "http_req_failed{group:promotion}": ["rate<0.01"],
+  "http_req_duration{group:promotion}": ["p(95)<2500", "p(99)<5000"],
 };
 
 export function buildScenarios() {
@@ -68,6 +72,23 @@ export function buildScenarios() {
         preAllocatedVUs: 30,
         maxVUs: 100,
       },
+      broadsheet_mark_book_export: {
+        executor: "ramping-vus",
+        exec: "runBroadsheetMarkBookExport",
+        startVUs: 1,
+        stages: [
+          { duration: "30s", target: 8 },
+          { duration: "2m", target: 8 },
+          { duration: "30s", target: 0 },
+        ],
+      },
+      promotion_rush: {
+        executor: "per-vu-iterations",
+        exec: "runPromotionRush",
+        vus: Number(__ENV.PROMOTION_VUS) || 20,
+        iterations: 1,
+        maxDuration: "3m",
+      },
     };
     const chosen = singleMap[SINGLE_SCENARIO];
     if (!chosen) {
@@ -82,6 +103,12 @@ export function buildScenarios() {
         daily_ops: { executor: "constant-vus", exec: "runDailyOps", vus: 3, duration: "1m" },
         term_computation: { executor: "constant-vus", exec: "runTermComputation", vus: 1, duration: "1m" },
         result_day_spike: { executor: "constant-vus", exec: "runResultDaySpike", vus: 2, duration: "1m" },
+        broadsheet_mark_book_export: {
+          executor: "constant-vus",
+          exec: "runBroadsheetMarkBookExport",
+          vus: 1,
+          duration: "1m",
+        },
       };
 
     case "baseline":
@@ -113,6 +140,16 @@ export function buildScenarios() {
           stages: [
             { duration: "2m", target: 20 },
             { duration: "8m", target: 20 },
+            { duration: "2m", target: 0 },
+          ],
+        },
+        broadsheet_mark_book_export: {
+          executor: "ramping-vus",
+          exec: "runBroadsheetMarkBookExport",
+          startVUs: 0,
+          stages: [
+            { duration: "2m", target: 10 },
+            { duration: "8m", target: 10 },
             { duration: "2m", target: 0 },
           ],
         },

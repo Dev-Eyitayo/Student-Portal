@@ -1548,6 +1548,31 @@ async def bulk_register_subject(
 # --------------------------------------------------------------------------
 
 
+async def get_compulsory_class_subjects(
+    db: AsyncSession,
+    class_group_id: UUID,
+) -> list[tuple[ClassSubject, SubjectOffering]]:
+    """Non-elective (ClassSubject, SubjectOffering) pairs offered to a class group.
+
+    Shared by every caller that auto-registers compulsory subjects, so the result
+    can be fetched once and reused across many students instead of re-querying it
+    per student.
+    """
+    stmt = (
+        select(ClassSubject, SubjectOffering)
+        .join(SubjectOffering, SubjectOffering.id == ClassSubject.subject_offering_id)
+        .join(Subject, Subject.id == SubjectOffering.subject_id)
+        .where(
+            ClassSubject.class_group_id == class_group_id,
+            ClassSubject.deleted_at.is_(None),
+            SubjectOffering.deleted_at.is_(None),
+            Subject.deleted_at.is_(None),
+            Subject.is_elective.is_(False),
+        )
+    )
+    return (await db.execute(stmt)).all()
+
+
 async def auto_register_compulsory_subjects(
     db: AsyncSession,
     school_id: UUID,
@@ -1559,22 +1584,10 @@ async def auto_register_compulsory_subjects(
     student is enrolled into it. Electives (including trade subjects) are never
     auto-registered; they require an explicit registration call.
     """
-    stmt = (
-        select(ClassSubject, SubjectOffering, Subject)
-        .join(SubjectOffering, SubjectOffering.id == ClassSubject.subject_offering_id)
-        .join(Subject, Subject.id == SubjectOffering.subject_id)
-        .where(
-            ClassSubject.class_group_id == class_group.id,
-            ClassSubject.deleted_at.is_(None),
-            SubjectOffering.deleted_at.is_(None),
-            Subject.deleted_at.is_(None),
-            Subject.is_elective.is_(False),
-        )
-    )
-    rows = (await db.execute(stmt)).all()
+    rows = await get_compulsory_class_subjects(db, class_group.id)
 
     registrations: list[StudentSubjectRegistration] = []
-    for class_subject, offering, _subject in rows:
+    for class_subject, offering in rows:
         category = "COMPULSORY_CORE" if offering.department_id is None else "DEPARTMENT_CORE"
         registration = StudentSubjectRegistration(
             school_id=school_id,

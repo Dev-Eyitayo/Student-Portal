@@ -71,6 +71,8 @@ from app.modules.assessments.services import seed_assessment_definitions_for_ter
 from app.modules.audit.models import AuditLog
 from app.modules.audit.services import AuditContext
 from app.modules.computation.models import SubjectResult, TermReportCard
+from app.modules.computation.schemas import CalculateTermRequest
+from app.modules.computation.services import calculate_term
 from app.modules.distribution.models import ResultAccessToken
 from app.modules.identity.models import School, SchoolConfiguration, StaffProfile, User
 from app.modules.identity.schemas import SchoolSector
@@ -78,8 +80,10 @@ from app.modules.identity.services import PUBLIC_TESCOM_ASSESSMENT_WEIGHTS
 from app.modules.students.models import (
     AttendanceRecord,
     AttendanceSummary,
+    Guardian,
     Student,
     StudentEnrollment,
+    StudentGuardian,
 )
 from app.modules.students.services import auto_register_compulsory_subjects
 from app.modules.subjects.models import (
@@ -390,10 +394,21 @@ NEW_TEACHER_SUBJECT_SEEDS = [
 # "AGR"/"AGR") it's literally the same subject taught across both; the rest
 # are a plausible adjacent subject for that teacher's background.
 CROSS_CATEGORY_PAIRS: list[tuple[str, str]] = [
-    ("ENG", "ENG"), ("MTH", "MTH"), ("CIV", "CIV"),
-    ("BSC", "BIO"), ("BTC", "PHY"), ("BUS", "ACC"), ("SOS", "HIS"),
-    ("AGR", "AGR"), ("CRS", "CRS"), ("IRS", "IRS"), ("YOR", "YOR"),
-    ("SEC", "GOV"), ("HEC", "CAT"), ("PHE", "MKT"), ("CMP", "DPR"),
+    ("ENG", "ENG"),
+    ("MTH", "MTH"),
+    ("CIV", "CIV"),
+    ("BSC", "BIO"),
+    ("BTC", "PHY"),
+    ("BUS", "ACC"),
+    ("SOS", "HIS"),
+    ("AGR", "AGR"),
+    ("CRS", "CRS"),
+    ("IRS", "IRS"),
+    ("YOR", "YOR"),
+    ("SEC", "GOV"),
+    ("HEC", "CAT"),
+    ("PHE", "MKT"),
+    ("CMP", "DPR"),
 ]
 
 # Weekly periods/teacher cap used to size each subject's teacher pool -- a
@@ -548,7 +563,9 @@ async def _reset_school_data(db: AsyncSession, school: School) -> None:
         ClassSubject,
         SubjectOffering,
         StudentEnrollment,
+        StudentGuardian,
         Student,
+        Guardian,
         ClassGroup,
         # Academic structure
         AcademicTerm,
@@ -599,7 +616,19 @@ async def _load_existing_staff(db: AsyncSession, school_id: UUID) -> dict[str, U
         .scalars()
         .all()
     )
-    return {u.email: u for u in rows}
+    by_email = {u.email: u for u in rows}
+    required_roles = {
+        "folake.adebayo@olivet.edu.ng": "SCHOOL_ADMIN",
+        "kunle.adeyemi@olivet.edu.ng": "ACADEMIC_OFFICER",
+        "tunde.balogun@olivet.edu.ng": "TEACHER",
+    }
+    for email, expected_role in required_roles.items():
+        u = by_email.get(email)
+        if u is not None:
+            u.is_active = True
+            u.role = expected_role
+    await db.flush()
+    return by_email
 
 
 async def _ensure_teacher(
@@ -786,7 +815,9 @@ async def seed() -> None:
         # "B" appears in both JSS_ARM_LETTERS and ARTS_ARMS -- dedupe so the
         # same ClassArm row ("B") is simply reused across levels rather than
         # inserted twice (class_arms.name is unique per school).
-        arm_letters = list(dict.fromkeys(JSS_ARM_LETTERS + SCIENCE_ARMS + COMMERCIAL_ARM + ARTS_ARMS))
+        arm_letters = list(
+            dict.fromkeys(JSS_ARM_LETTERS + SCIENCE_ARMS + COMMERCIAL_ARM + ARTS_ARMS)
+        )
         arms_by_letter: dict[str, ClassArm] = {}
         for letter in arm_letters:
             arm = ClassArm(school_id=school.id, name=letter)
@@ -898,12 +929,21 @@ async def seed() -> None:
                 if seed_code is not None and seed_code in subject_teacher_seed
                 else []
             )
-            idx = 1
-            tag = pool_key.lower().replace(":", "")
             while len(pool) < n_needed:
-                fn = naming_rng.choice(MALE_FIRST_NAMES + FEMALE_FIRST_NAMES)
-                ln = naming_rng.choice(LAST_NAMES)
-                email = f"{fn.lower()}.{ln.lower()}.{tag}{idx}@olivet.edu.ng"
+                for _ in range(30):
+                    fn = naming_rng.choice(MALE_FIRST_NAMES + FEMALE_FIRST_NAMES)
+                    ln = naming_rng.choice(LAST_NAMES)
+                    candidate = f"{fn.lower()}.{ln.lower()}@olivet.edu.ng"
+                    if candidate not in staff_by_email:
+                        email = candidate
+                        break
+                else:
+                    fn = naming_rng.choice(MALE_FIRST_NAMES + FEMALE_FIRST_NAMES)
+                    ln = naming_rng.choice(LAST_NAMES)
+                    suffix_num = 2
+                    while f"{fn.lower()}.{ln.lower()}{suffix_num}@olivet.edu.ng" in staff_by_email:
+                        suffix_num += 1
+                    email = f"{fn.lower()}.{ln.lower()}{suffix_num}@olivet.edu.ng"
                 t = await _ensure_teacher(
                     db,
                     school.id,
@@ -914,7 +954,6 @@ async def seed() -> None:
                     rng=naming_rng,
                 )
                 pool.append(t)
-                idx += 1
             subject_pools[pool_key] = pool
             return pool
 
@@ -1170,11 +1209,16 @@ async def seed() -> None:
         for (cgid, _code), cs in cs_by_cg_and_code.items():
             cs_ids_by_cg.setdefault(cgid, []).append(cs.id)
 
+        tunde = staff_by_email.get("tunde.balogun@olivet.edu.ng")
+        tunde_assigned = False
         class_teacher_count = 0
         for cg in class_groups:
             teacher_id: UUID | None = None
+            if not tunde_assigned and tunde is not None:
+                teacher_id = tunde.id
+                tunde_assigned = True
             eng_cs = cs_by_cg_and_code.get((cg.id, "ENG"))
-            if eng_cs is not None:
+            if teacher_id is None and eng_cs is not None:
                 ta = cs_teacher_assignments.get(eng_cs.id)
                 if ta is not None:
                     teacher_id = ta.teacher_id
@@ -1188,7 +1232,9 @@ async def seed() -> None:
                 cg.class_teacher_id = teacher_id
                 class_teacher_count += 1
         await db.flush()
-        print(f"Assigned class (form) teachers to {class_teacher_count}/{len(class_groups)} class arms.")
+        print(
+            f"Assigned class (form) teachers to {class_teacher_count}/{len(class_groups)} class arms."
+        )
 
         # ------------------------------------------------------------------
         # 4. Joint-class electives: trade subjects & Technical Drawing
@@ -1340,6 +1386,22 @@ async def seed() -> None:
                 ln = naming_rng.choice(LAST_NAMES)
                 g_title = naming_rng.choice(GUARDIAN_TITLES_M if not is_male else GUARDIAN_TITLES_F)
                 g_fn = naming_rng.choice(MALE_FIRST_NAMES if not is_male else FEMALE_FIRST_NAMES)
+                g_name = f"{g_title} {g_fn} {ln}"
+                g_email = f"{g_fn.lower()}.{ln.lower()}.{adm_counter}@example.com"
+                g_phone = f"+23480{rng.randint(10000000, 99999999)}"
+                guardian = Guardian(
+                    school_id=school.id,
+                    full_name=g_name,
+                    email=g_email,
+                    phone=g_phone,
+                    occupation=rng.choice(
+                        ["Civil Servant", "Trader", "Engineer", "Nurse", "Teacher", "Accountant"]
+                    ),
+                    address=f"{rng.randint(1, 85)} Olivet Road, Oyo",
+                )
+                db.add(guardian)
+                await db.flush()
+
                 student = Student(
                     school_id=school.id,
                     admission_number=adm_num,
@@ -1347,14 +1409,24 @@ async def seed() -> None:
                     last_name=ln,
                     date_of_birth=_random_dob(rng, lvl_code),
                     gender="M" if is_male else "F",
-                    guardian_name=f"{g_title} {g_fn} {ln}",
-                    guardian_email=f"{g_fn.lower()}.{ln.lower()}.{adm_counter}@example.com",
-                    guardian_phone=f"+23480{rng.randint(10000000, 99999999)}",
+                    guardian_name=g_name,
+                    guardian_email=g_email,
+                    guardian_phone=g_phone,
                     enrollment_date=today - timedelta(days=40),
                     status="ACTIVE",
                 )
                 db.add(student)
                 await db.flush()
+
+                db.add(
+                    StudentGuardian(
+                        school_id=school.id,
+                        student_id=student.id,
+                        guardian_id=guardian.id,
+                        relationship_type="FATHER" if g_title == "Mr." else "MOTHER",
+                        is_primary=True,
+                    )
+                )
 
                 enrollment = StudentEnrollment(
                     school_id=school.id,
@@ -1417,7 +1489,7 @@ async def seed() -> None:
         #    reads show finished-looking results.
         # ------------------------------------------------------------------
         print("Seeding assessment scores (~96% complete, First Term)...", flush=True)
-        SCORE_FILL_RATE = 0.96
+        SCORE_FILL_RATE = 1.0
 
         all_defs = (
             (
@@ -1500,9 +1572,143 @@ async def seed() -> None:
         await db.flush()
         await db.commit()
         print(
-            f"Seeded {score_count} assessment scores (~{int(SCORE_FILL_RATE * 100)}% fill) "
+            f"Seeded {score_count} assessment scores ({int(SCORE_FILL_RATE * 100)}% fill) "
             f"across {sheet_count} score sheets, all marked APPROVED."
         )
+
+        # Seed realistic daily attendance records & summaries before computing report cards
+        att_end = min(today, term.end_date)
+        att_start = max(term.start_date, att_end - timedelta(days=27))
+        school_days: list[date] = []
+        cursor = att_start
+        while cursor <= att_end:
+            if cursor.weekday() < 5:
+                school_days.append(cursor)
+            cursor += timedelta(days=1)
+
+        if school_days:
+            cg_teacher_map = {cg.id: (cg.class_teacher_id or admin.id) for cg in class_groups}
+            enrollments_rows = (
+                await db.execute(
+                    select(StudentEnrollment.id, StudentEnrollment.class_group_id).where(
+                        StudentEnrollment.school_id == school.id,
+                        StudentEnrollment.academic_session_id == session.id,
+                        StudentEnrollment.enrollment_status == "ENROLLED",
+                        StudentEnrollment.deleted_at.is_(None),
+                    )
+                )
+            ).all()
+
+            absent_reasons = [
+                "Unwell",
+                "Family travel",
+                "Hospital appointment",
+                None,
+            ]
+            att_records: list[AttendanceRecord] = []
+            att_summaries: list[AttendanceSummary] = []
+            full_count = 0
+
+            for enr_id, cg_id in enrollments_rows:
+                recorder_id = cg_teacher_map.get(cg_id, admin.id)
+                tier = rng.random()
+                if tier < 0.45:
+                    absent_target = 0
+                    late_prob = 0.05
+                    full_count += 1
+                elif tier < 0.85:
+                    absent_target = rng.randint(1, min(2, len(school_days)))
+                    late_prob = 0.08
+                else:
+                    absent_target = rng.randint(min(3, len(school_days)), min(6, len(school_days)))
+                    late_prob = 0.12
+
+                absent_days = set(rng.sample(school_days, k=absent_target))
+                present_n = 0
+                absent_n = 0
+                for day in school_days:
+                    if day in absent_days:
+                        st = "ABSENT"
+                        reason = rng.choice(absent_reasons)
+                        absent_n += 1
+                    elif rng.random() < late_prob:
+                        st = "LATE"
+                        reason = "Arrived after morning assembly"
+                        present_n += 1
+                    else:
+                        st = "PRESENT"
+                        reason = None
+                        present_n += 1
+                    att_records.append(
+                        AttendanceRecord(
+                            school_id=school.id,
+                            student_enrollment_id=enr_id,
+                            academic_term_id=term.id,
+                            attendance_date=day,
+                            status=st,
+                            reason=reason,
+                            recorded_by_id=recorder_id,
+                        )
+                    )
+                att_summaries.append(
+                    AttendanceSummary(
+                        school_id=school.id,
+                        student_enrollment_id=enr_id,
+                        academic_term_id=term.id,
+                        times_school_opened=len(school_days),
+                        times_present=present_n,
+                        times_absent=absent_n,
+                        source="DAILY",
+                        updated_by_id=recorder_id,
+                    )
+                )
+
+            db.add_all(att_records)
+            db.add_all(att_summaries)
+            await db.commit()
+            print(
+                f"Seeded {len(att_records)} attendance records across {len(school_days)} school days "
+                f"({full_count} students with 100% attendance, {len(att_summaries) - full_count} with absences)."
+            )
+
+        # Compute term report cards & subject results for all classes, then withhold a few
+        calc_res = await calculate_term(
+            db,
+            school.id,
+            CalculateTermRequest(academic_term_id=term.id, allow_pending=False),
+            admin,
+            audit,
+        )
+        print(
+            f"Computed {calc_res.students_calculated} report cards across all classes for {term.name}."
+        )
+
+        all_cards = (
+            (
+                await db.execute(
+                    select(TermReportCard).where(
+                        TermReportCard.school_id == school.id,
+                        TermReportCard.academic_term_id == term.id,
+                        TermReportCard.deleted_at.is_(None),
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        hold_sample = rng.sample(all_cards, k=min(6, len(all_cards)))
+        hold_reasons = [
+            "Outstanding school fees",
+            "Exam / PTA levy",
+            "Library / lab clearance",
+        ]
+        for card in hold_sample:
+            card.is_withheld = True
+            card.withheld_reason = rng.choice(hold_reasons)
+            card.withheld_at = now
+            card.withheld_by_id = admin.id
+        await db.commit()
+        print(f"Marked {len(hold_sample)} random report cards as withheld for clearance testing.")
 
         # ------------------------------------------------------------------
         # 7. Timetable module constraints: bell schedules only. Rooms,

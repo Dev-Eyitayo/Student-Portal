@@ -627,6 +627,9 @@ CREATE TABLE class_groups (
     class_arm_id UUID NOT NULL REFERENCES class_arms(id) ON DELETE RESTRICT,
     class_teacher_id UUID REFERENCES users(id) ON DELETE SET NULL,
     display_name VARCHAR(128) NOT NULL, -- e.g., 'SS1 Science O', 'JSS1 A', or 'Basic 1 A' (M9)
+    promotion_status VARCHAR(24) NOT NULL DEFAULT 'IDLE', -- IDLE | QUEUED | RUNNING | COMPLETED | FAILED, for the async session-promotion job (see POST .../promote below)
+    promotion_task_id VARCHAR(128), -- Celery task id for the in-flight/last promotion job
+    promotion_summary JSONB, -- last promotion job's result or error, polled via GET .../jobs/{task_id}
     created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
     deleted_at TIMESTAMPTZ NULL
@@ -935,6 +938,10 @@ CREATE TABLE term_report_cards (
     promotion_decision VARCHAR(32) NULL, -- 'PROMOTED', 'REPEATING', 'PROMOTED_ON_TRIAL', 'WITHDRAWN'
     publication_status VARCHAR(32) NOT NULL DEFAULT 'DRAFT', -- 'DRAFT', 'APPROVED', 'PUBLISHED'
     published_at TIMESTAMPTZ NULL,
+    is_withheld BOOLEAN NOT NULL DEFAULT FALSE,
+    withheld_reason VARCHAR(255) NULL,
+    withheld_at TIMESTAMPTZ NULL,
+    withheld_by_id UUID REFERENCES users(id) ON DELETE SET NULL,
     frozen_config_snapshot JSONB NOT NULL, -- Freezes grading scale and calculation formulas
     created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
@@ -943,7 +950,8 @@ CREATE TABLE term_report_cards (
 CREATE INDEX idx_report_cards_lookup ON term_report_cards(school_id, academic_term_id, publication_status);
 
 -- PostgreSQL triggers block UPDATE and DELETE on any row whose status is
--- subject_results.status = 'PUBLISHED' or term_report_cards.publication_status = 'PUBLISHED'.
+-- subject_results.status = 'PUBLISHED' or term_report_cards.publication_status = 'PUBLISHED'
+-- (except delivery clearance hold/release fields on term_report_cards).
 
 CREATE TABLE result_access_tokens (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),

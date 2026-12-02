@@ -181,7 +181,9 @@ async def seed_olivet_timetable() -> None:
             await db.flush()
             for slot in _build_olivet_week_slots(school.id, bell.id):
                 db.add(slot)
-            print(f"Created Bell Schedule: {bell.name} (34 teaching slots/wk, Tue L&D, Thu Env, Fri 12:40 PM)")
+            print(
+                f"Created Bell Schedule: {bell.name} (34 teaching slots/wk, Tue L&D, Thu Env, Fri 12:40 PM)"
+            )
         else:
             existing_slots = (
                 (
@@ -295,7 +297,9 @@ async def seed_olivet_timetable() -> None:
                 rule.prefer_morning = is_core
                 rule.preferred_room_id = room_id
                 updated_rules += 1
-        print(f"Synced subject rules: {created_rules} created, {updated_rules} updated (3/wk core, 2/wk others).")
+        print(
+            f"Synced subject rules: {created_rules} created, {updated_rules} updated (3/wk core, 2/wk others)."
+        )
 
         # 4. Combined Class (SS 2 Science O + L Chemistry) & Simultaneous Electives (SS 1 Trade)
         existing_syncs = {
@@ -382,14 +386,15 @@ async def seed_olivet_timetable() -> None:
                     )
                 existing_syncs.add(rel_group_name)
 
-            trade_ids = [
-                subj_map[c] for c in ("CAT", "DPR", "GAR", "FIS", "MKT") if c in subj_map
-            ]
+            trade_ids = [subj_map[c] for c in ("CAT", "DPR", "GAR", "FIS", "MKT") if c in subj_map]
             trade_group_name = f"{arm_name} Trade Electives"
             if (
                 len(trade_ids) >= 2
                 and trade_group_name not in existing_syncs
-                and not (arm_name == "SS 1 Arts B" and "SS 1 Arts B Trade Electives Split" in existing_syncs)
+                and not (
+                    arm_name == "SS 1 Arts B"
+                    and "SS 1 Arts B Trade Electives Split" in existing_syncs
+                )
             ):
                 sg = TimetableSyncGroup(
                     school_id=school.id,
@@ -504,15 +509,16 @@ async def seed_olivet_timetable() -> None:
                 least_tid = min(
                     teacher_loads,
                     key=lambda tid: (
-                        teacher_loads[tid]
-                        + (8 if tid in (friday_off_tid, load_cap_tid) else 0)
+                        teacher_loads[tid] + (8 if tid in (friday_off_tid, load_cap_tid) else 0)
                     ),
                 )
                 ta.teacher_id = least_tid
                 teacher_loads[least_tid] += p
                 rebalanced += 1
         if rebalanced:
-            print(f"Rebalanced {rebalanced} teacher assignments (max load now {max(teacher_loads.values())} periods/wk).")
+            print(
+                f"Rebalanced {rebalanced} teacher assignments (max load now {max(teacher_loads.values())} periods/wk)."
+            )
 
         existing_avails = {
             av.teacher_id
@@ -539,7 +545,9 @@ async def seed_olivet_timetable() -> None:
                     min_gap_minutes_between_categories=0,
                 )
             )
-            print(f"Marked {teachers[0].first_name} {teachers[0].last_name} unavailable on Fridays.")
+            print(
+                f"Marked {teachers[0].first_name} {teachers[0].last_name} unavailable on Fridays."
+            )
         if len(teachers) >= 2 and teachers[1].id not in existing_avails:
             db.add(
                 TeacherAvailability(

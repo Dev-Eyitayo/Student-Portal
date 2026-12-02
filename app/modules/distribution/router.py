@@ -16,6 +16,8 @@ from app.core.security import get_client_ip
 from app.modules.common.schemas import SuccessResponse
 from app.modules.distribution import services
 from app.modules.distribution.schemas import (
+    BulkReportCardHoldRequest,
+    BulkReportCardHoldResponse,
     BulkReportCardRemarksRequest,
     BulkReportCardRemarksResponse,
     NotifyTermResultsRequest,
@@ -97,6 +99,27 @@ async def list_report_cards(
         page_size=page_size,
     )
     return SuccessResponse[ReportCardListResponse](data=result)
+
+
+@publication_distribution_router.post(
+    "/report-cards/bulk-hold",
+    response_model=SuccessResponse[BulkReportCardHoldResponse],
+    dependencies=[Depends(require_permission("reports:publish"))],
+)
+async def bulk_update_report_card_holds(
+    req: BulkReportCardHoldRequest,
+    request: Request,
+    current_user: User = Depends(get_current_authenticated_user),
+    db: AsyncSession = Depends(get_tenant_db),
+):
+    result = await services.bulk_update_report_card_holds(
+        db,
+        require_school_id(current_user),
+        req,
+        current_user,
+        build_audit_context(request, current_user),
+    )
+    return SuccessResponse[BulkReportCardHoldResponse](data=result)
 
 
 @publication_distribution_router.post(

@@ -15,6 +15,7 @@ celery_app = Celery(
         "app.modules.students.tasks",
         "app.modules.distribution.tasks",
         "app.modules.timetable.tasks",
+        "app.modules.academic_structure.tasks",
     ],
 )
 
@@ -41,6 +42,7 @@ celery_app.conf.update(
         "app.modules.distribution.tasks.send_term_result_notifications": {"queue": "notifications"},
         "app.modules.students.tasks.process_student_bulk_import": {"queue": "bulk_imports"},
         "app.modules.timetable.tasks.generate_timetable_task": {"queue": "default"},
+        "app.modules.academic_structure.tasks.promote_class_group_task": {"queue": "default"},
     },
 )
 

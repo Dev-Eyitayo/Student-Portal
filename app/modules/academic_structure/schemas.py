@@ -1,6 +1,6 @@
 from datetime import date, datetime
 from enum import StrEnum
-from typing import Literal
+from typing import Any, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -247,6 +247,9 @@ class ClassGroupResponse(BaseModel):
     department_name: str | None = None
     class_arm_name: str | None = None
     display_name: str
+    promotion_status: str
+    promotion_task_id: str | None = None
+    promotion_summary: dict[str, Any] | None = None
     created_at: datetime
     updated_at: datetime
     deleted_at: datetime | None = None
@@ -375,3 +378,17 @@ class ClassGroupPromoteResponse(BaseModel):
     compulsory_registrations_created: int = 0
     electives_carried_forward: int = 0
     message: str
+
+
+class ClassGroupPromoteJobResponse(BaseModel):
+    class_group_id: UUID
+    task_id: str
+    promotion_status: str
+
+
+class ClassGroupPromoteJobStatusResponse(BaseModel):
+    class_group_id: UUID
+    task_id: str
+    state: str
+    promotion_status: str
+    promotion_summary: dict[str, Any] | None = None

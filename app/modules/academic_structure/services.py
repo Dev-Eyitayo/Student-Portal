@@ -2825,6 +2825,28 @@ async def _load_elective_class_subjects_by_subject(
     return {subject_id: class_subject_id for subject_id, class_subject_id in rows}
 
 
+async def get_promotable_class_group(
+    db: AsyncSession,
+    school_id: UUID,
+    class_group_id: UUID,
+    current_user: Any,
+) -> ClassGroup:
+    """Fetches a class group and checks the caller may promote it, without doing
+    any of the heavier promotion work. Used both to fail fast (404/403) before a
+    promotion job is queued, and to resolve the class group for job-status polling.
+    """
+    class_group = await _get_class_group(db, school_id, class_group_id)
+    await require_scoped_permission(
+        db,
+        current_user,
+        "students:enroll",
+        academic_level_id=class_group.academic_level_id,
+        department_id=class_group.department_id,
+        class_group_id=class_group.id,
+    )
+    return class_group
+
+
 async def promote_class_group(
     db: AsyncSession,
     school_id: UUID,
@@ -2840,7 +2862,7 @@ async def promote_class_group(
         Subject,
         SubjectOffering,
     )
-    from app.modules.subjects.services import auto_register_compulsory_subjects
+    from app.modules.subjects.services import get_compulsory_class_subjects
 
     source_group = await _get_class_group(db, school_id, source_class_group_id)
     await require_scoped_permission(
@@ -2962,6 +2984,13 @@ async def promote_class_group(
         .all()
     )
 
+    target_compulsory_subjects = await get_compulsory_class_subjects(db, target_group.id)
+    repeat_compulsory_subjects = (
+        await get_compulsory_class_subjects(db, repeat_target_group.id)
+        if repeat_target_group is not None
+        else []
+    )
+
     target_electives_by_subject: dict[UUID, UUID] = {}
     repeat_electives_by_subject: dict[UUID, UUID] = {}
     source_electives_by_enrollment: dict[UUID, list[tuple[UUID, str]]] = {}
@@ -3002,6 +3031,7 @@ async def promote_class_group(
     compulsory_registrations_created = 0
     electives_carried_forward = 0
 
+    pending: list[tuple[StudentEnrollment, StudentEnrollment, bool]] = []
     for enrollment in active_enrollments:
         if enrollment.student_id in already_enrolled_student_ids:
             skipped_already_enrolled += 1
@@ -3013,13 +3043,11 @@ async def promote_class_group(
         if is_repeating:
             assert repeat_target_group is not None
             dest_group = repeat_target_group
-            dest_electives = repeat_electives_by_subject
             enrollment.enrollment_status = "REPEATING"
             enrollment.promoted_to_class_group_id = dest_group.id
             repeated_count += 1
         else:
             dest_group = target_group
-            dest_electives = target_electives_by_subject
             enrollment.enrollment_status = "PROMOTED"
             enrollment.promoted_to_class_group_id = dest_group.id
             promoted_count += 1
@@ -3032,12 +3060,32 @@ async def promote_class_group(
             enrollment_status="ENROLLED",
         )
         db.add(next_enrollment)
+        pending.append((enrollment, next_enrollment, is_repeating))
+
+    if pending:
+        # One round trip to materialize every next_enrollment.id, instead of a
+        # flush per student.
         await db.flush()
 
-        comp_regs = await auto_register_compulsory_subjects(
-            db, school_id, next_enrollment, dest_group, audit
+    for enrollment, next_enrollment, is_repeating in pending:
+        dest_electives = (
+            repeat_electives_by_subject if is_repeating else target_electives_by_subject
         )
-        compulsory_registrations_created += len(comp_regs)
+        dest_compulsory_subjects = (
+            repeat_compulsory_subjects if is_repeating else target_compulsory_subjects
+        )
+
+        for class_subject, offering in dest_compulsory_subjects:
+            category = "COMPULSORY_CORE" if offering.department_id is None else "DEPARTMENT_CORE"
+            db.add(
+                StudentSubjectRegistration(
+                    school_id=school_id,
+                    student_enrollment_id=next_enrollment.id,
+                    class_subject_id=class_subject.id,
+                    subject_category=category,
+                )
+            )
+            compulsory_registrations_created += 1
 
         if req.carry_forward_electives and dest_electives:
             for subject_id, subject_category in source_electives_by_enrollment.get(
@@ -3055,6 +3103,9 @@ async def promote_class_group(
                     )
                 )
                 electives_carried_forward += 1
+
+    if pending:
+        await db.flush()
 
     record_audit_log(
         db,

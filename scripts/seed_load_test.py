@@ -5,6 +5,9 @@ Creates N isolated tenant schools (official_code: LOAD-01 .. LOAD-NN) with:
 - Multi-term history: First Term (PUBLISHED report cards, SubjectResults, ResultAccessTokens, QR payloads)
   and Second Term (active term with DRAFT/APPROVED score sheets, AssessmentScores, Attendance)
 - BellSchedule, TimetableSlot, and a DRAFT Timetable for timetable generation & view tests
+- A mirrored promotion-target AcademicSession (ClassGroups + SubjectOfferings/ClassSubjects)
+  so POST .../class-groups/{id}/promote can be exercised, and one withheld TermReportCard
+  so the verify/{token} hold check is exercised too.
 - Exports a JSON manifest to load_tests/k6/fixtures/seed_manifest.json for k6 SharedArray.
 
 Never run against production. Intended for local/staging benchmarking only.
@@ -26,7 +29,7 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import delete, select, text
+from sqlalchemy import select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 import app.models  # noqa: F401 - register all SQLAlchemy mappers
@@ -45,17 +48,14 @@ from app.modules.assessments.models import (
     AssessmentScore,
     ScoreSheetStatus,
 )
-from app.modules.audit.models import AuditLog
 from app.modules.computation.models import SubjectResult, TermReportCard
 from app.modules.distribution.models import ResultAccessToken
 from app.modules.distribution.services import _hash_token, _sign_qr_payload
 from app.modules.identity.models import (
     School,
     SchoolConfiguration,
-    SchoolRolePermission,
     StaffProfile,
     User,
-    UserPermissionGrant,
 )
 from app.modules.identity.schemas import SchoolType
 from app.modules.identity.seed import seed_system_permissions
@@ -76,8 +76,6 @@ from app.modules.subjects.models import (
 from app.modules.timetable.models import (
     BellSchedule,
     Timetable,
-    TimetableEntry,
-    TimetableEntryTeacher,
     TimetableSlot,
 )
 
@@ -142,54 +140,25 @@ async def _set_tenant_context(db: AsyncSession, school_id: UUID | None) -> None:
 
 
 async def _reset_load_test_schools(db: AsyncSession) -> None:
-    await db.execute(text("SELECT set_config('app.is_super_admin', 'true', true)"))
-    school_ids = (
-        (await db.execute(select(School.id).where(School.official_code.like("LOAD-%"))))
-        .scalars()
-        .all()
+    # Hard-deleting a previous run's LOAD-* schools is not possible: every run seeds a
+    # PUBLISHED term, and trg_term_report_cards_published_immutable /
+    # trg_subject_results_published_immutable (alembic/versions/a7c3e9f2b6d4) block DELETE
+    # on PUBLISHED rows unconditionally (no super-admin bypass, and the app DB role isn't
+    # the table owner so it can't disable the triggers either). This is the platform's
+    # "zero hard deletion of published records" guarantee working as intended
+    # (AGENTS.md invariant #7), so --reset deactivates prior LOAD-* schools instead of
+    # deleting them; each run gets a fresh official_code/slug so it never collides with
+    # old (deactivated, not removed) runs. Periodically recreate the local Postgres
+    # container/volume if accumulated load-test data becomes a disk concern.
+    result = await db.execute(
+        select(School.id).where(School.official_code.like("LOAD-%"), School.is_active.is_(True))
     )
+    school_ids = result.scalars().all()
     if not school_ids:
         return
-
-    tenant_models = [
-        ResultAccessToken,
-        TermReportCard,
-        SubjectResult,
-        AssessmentScore,
-        ScoreSheetStatus,
-        AssessmentDefinition,
-        AttendanceSummary,
-        AttendanceRecord,
-        StudentSubjectRegistration,
-        StudentEnrollment,
-        Student,
-        TimetableEntryTeacher,
-        TimetableEntry,
-        Timetable,
-        TimetableSlot,
-        BellSchedule,
-        TeacherAssignment,
-        ClassSubject,
-        SubjectOffering,
-        Subject,
-        ClassGroup,
-        ClassArm,
-        Department,
-        AcademicTerm,
-        AcademicSession,
-        AcademicLevel,
-        UserPermissionGrant,
-        SchoolRolePermission,
-        AuditLog,
-        StaffProfile,
-        User,
-        SchoolConfiguration,
-    ]
-    for model in tenant_models:
-        await db.execute(delete(model).where(model.school_id.in_(school_ids)))
-    await db.execute(delete(School).where(School.id.in_(school_ids)))
+    await db.execute(update(School).where(School.id.in_(school_ids)).values(is_active=False))
     await db.commit()
-    print(f"Reset {len(school_ids)} existing LOAD-* schools.")
+    print(f"Deactivated {len(school_ids)} previous LOAD-* school(s) (not deleted; see docstring).")
 
 
 def _grade_for_score(score: Decimal) -> tuple[str, str]:
@@ -215,22 +184,21 @@ def _grade_for_score(score: Decimal) -> tuple[str, str]:
 
 async def _seed_single_school(
     db: AsyncSession,
+    run_id: str,
     school_idx: int,
     students_per_arm: int,
     shared_password_hash: str,
     rng: random.Random,
 ) -> dict[str, Any]:
-    code = f"LOAD-{school_idx:02d}"
-    slug = f"load-test-school-{school_idx:02d}"
+    code = f"LOAD-{run_id}-{school_idx:02d}"
+    slug = f"load-test-school-{run_id}-{school_idx:02d}"
     now_utc = datetime.now(UTC)
 
     existing = (
         await db.execute(select(School).where(School.official_code == code))
     ).scalar_one_or_none()
     if existing is not None:
-        raise RuntimeError(
-            f"School {code} already exists. Re-run with --reset to recreate load-test schools."
-        )
+        raise RuntimeError(f"School {code} already exists (run_id collision); re-run the seeder.")
 
     school = School(
         slug=slug,
@@ -267,7 +235,7 @@ async def _seed_single_school(
     )
 
     # Admin + 4 Teachers
-    admin_email = f"admin@loadtest-{school_idx:02d}.olivet.edu.ng"
+    admin_email = f"admin@{code.lower()}.olivet.edu.ng"
     admin = User(
         school_id=school.id,
         email=admin_email,
@@ -294,7 +262,7 @@ async def _seed_single_school(
     for t_idx in range(1, 5):
         teacher = User(
             school_id=school.id,
-            email=f"teacher-{t_idx}@loadtest-{school_idx:02d}.olivet.edu.ng",
+            email=f"teacher-{t_idx}@{code.lower()}.olivet.edu.ng",
             password_hash=shared_password_hash,
             role="TEACHER",
             first_name=f"Teacher{t_idx}",
@@ -685,6 +653,10 @@ async def _seed_single_school(
                     frozen_config_snapshot=frozen_snapshot,
                 )
             )
+    term1_cards[0].is_withheld = True
+    term1_cards[0].withheld_reason = "Outstanding school fee balance"
+    term1_cards[0].withheld_at = now_utc - timedelta(days=1)
+    term1_cards[0].withheld_by_id = admin.id
     db.add_all(term1_cards)
     await db.flush()
 
@@ -716,6 +688,7 @@ async def _seed_single_school(
                 "dob": stu.date_of_birth.isoformat(),
                 "admission_number": stu.admission_number,
                 "qr_payload": qr_payload,
+                "is_withheld": card.is_withheld,
             }
         )
 
@@ -835,6 +808,66 @@ async def _seed_single_school(
         str(d.id) for cs in all_class_subjects for d in defns_by_term_and_cs[(term2.id, cs.id)]
     ]
 
+    promo_session = AcademicSession(
+        school_id=school.id,
+        name="2027/2028",
+        start_date=date(2027, 5, 1),
+        end_date=date(2028, 4, 30),
+        is_current=False,
+    )
+    db.add(promo_session)
+    await db.flush()
+
+    promo_class_groups: dict[UUID, ClassGroup] = {}
+    for level_id, dept_id, arm_id, disp_name, _ct_id in cg_specs:
+        promo_cg = ClassGroup(
+            school_id=school.id,
+            academic_session_id=promo_session.id,
+            academic_level_id=level_id,
+            department_id=dept_id,
+            class_arm_id=arm_id,
+            display_name=disp_name,
+        )
+        db.add(promo_cg)
+        promo_class_groups[(level_id, dept_id, arm_id)] = promo_cg
+    await db.flush()
+
+    promo_offerings_map: dict[tuple[UUID, UUID | None, str], SubjectOffering] = {}
+    for (level_id, dept_id), codes in level_subject_codes.items():
+        for scode in codes:
+            promo_off = SubjectOffering(
+                school_id=school.id,
+                subject_id=subjects_by_code[scode].id,
+                academic_session_id=promo_session.id,
+                academic_level_id=level_id,
+                department_id=dept_id,
+            )
+            db.add(promo_off)
+            promo_offerings_map[(level_id, dept_id, scode)] = promo_off
+    await db.flush()
+
+    for level_id, dept_id, arm_id, _disp_name, _ct_id in cg_specs:
+        promo_cg = promo_class_groups[(level_id, dept_id, arm_id)]
+        for scode in level_subject_codes[(level_id, dept_id)]:
+            db.add(
+                ClassSubject(
+                    school_id=school.id,
+                    class_group_id=promo_cg.id,
+                    subject_offering_id=promo_offerings_map[(level_id, dept_id, scode)].id,
+                )
+            )
+    await db.flush()
+
+    promotions = [
+        {
+            "source_class_group_id": str(cg.id),
+            "target_class_group_id": str(
+                promo_class_groups[(cg.academic_level_id, cg.department_id, cg.class_arm_id)].id
+            ),
+        }
+        for cg in class_groups
+    ]
+
     return {
         "school_id": str(school.id),
         "official_code": code,
@@ -861,11 +894,14 @@ async def _seed_single_school(
             {
                 "id": str(cg.id),
                 "name": cg.display_name,
+                "academic_level_id": str(cg.academic_level_id),
+                "department_id": str(cg.department_id) if cg.department_id else None,
                 "enrollment_ids": [str(e.id) for e in enrollments_by_cg[cg.id]],
                 "class_subject_ids": [str(cs.id) for cs in class_subjects_by_cg[cg.id]],
             }
             for cg in class_groups
         ],
+        "academic_level_ids": [str(jss1.id), str(ss1.id)],
         "assessment_definitions": {
             str(cs.id): [str(d.id) for d in defns_by_term_and_cs[(term2.id, cs.id)]]
             for cs in all_class_subjects
@@ -873,6 +909,8 @@ async def _seed_single_school(
         "assessment_definition_ids": term2_defn_ids,
         "student_ids": [str(s.id) for s in students],
         "result_tokens": result_tokens_manifest,
+        "promotion_target_session_id": str(promo_session.id),
+        "promotions": promotions,
     }
 
 
@@ -885,6 +923,7 @@ async def seed_load_test(
 ) -> None:
     rng = random.Random(20261125)
     shared_password_hash = hash_password(LOAD_TEST_PASSWORD)
+    run_id = secrets.token_hex(3)
 
     if reset:
         async with async_session_factory() as db:
@@ -899,7 +938,7 @@ async def seed_load_test(
         async with async_session_factory() as db:
             await db.execute(text("SELECT set_config('app.is_super_admin', 'true', true)"))
             manifest_entry = await _seed_single_school(
-                db, i, students_per_arm, shared_password_hash, rng
+                db, run_id, i, students_per_arm, shared_password_hash, rng
             )
             await db.commit()
             school_manifests.append(manifest_entry)
@@ -932,7 +971,8 @@ def main() -> None:
     parser.add_argument(
         "--reset",
         action="store_true",
-        help="Wipe existing LOAD-* schools before seeding.",
+        help="Deactivate previous LOAD-* schools (is_active=False); cannot hard-delete "
+        "PUBLISHED records, so old runs stay in the DB.",
     )
     parser.add_argument(
         "--output",

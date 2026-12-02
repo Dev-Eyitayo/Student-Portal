@@ -625,8 +625,16 @@ async def test_session_auto_terms_teacher_cohort_rollover_and_class_arm_promotio
             },
             headers=headers,
         )
-        assert promo_res.status_code == 200, promo_res.text
-        promo = promo_res.json()["data"]
+        assert promo_res.status_code == 202, promo_res.text
+        promo_job = promo_res.json()["data"]
+        assert promo_job["promotion_status"] == "COMPLETED"
+
+        promo_status_res = await client.get(
+            f"/api/v1/structure/class-groups/{cg1['id']}/jobs/{promo_job['task_id']}",
+            headers=headers,
+        )
+        assert promo_status_res.status_code == 200, promo_status_res.text
+        promo = promo_status_res.json()["data"]["promotion_summary"]
         assert promo["target_class_group_id"] == s2_jss2["id"]
         assert promo["promoted_count"] == 1
         assert promo["repeated_count"] == 1

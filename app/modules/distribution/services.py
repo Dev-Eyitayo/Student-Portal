@@ -31,6 +31,8 @@ from app.modules.common.schemas import PageMeta
 from app.modules.computation.models import SubjectResult, TermReportCard
 from app.modules.distribution.models import ResultAccessToken
 from app.modules.distribution.schemas import (
+    BulkReportCardHoldRequest,
+    BulkReportCardHoldResponse,
     BulkReportCardRemarksRequest,
     BulkReportCardRemarksResponse,
     NotifyTermResultsRequest,
@@ -193,6 +195,17 @@ async def verify_result_token(
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="The verification details do not match this student's record. Please check and try again.",
+        )
+
+    if card.is_withheld:
+        school = (await db.execute(select(School).where(School.id == token.school_id))).scalar_one()
+        reason_text = f" ({card.withheld_reason})" if card.withheld_reason else ""
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=(
+                f"This report card is currently on hold{reason_text}. Please contact "
+                f"{school.name}'s bursar or administration office for clearance."
+            ),
         )
 
     inc_stmt = (
@@ -681,7 +694,12 @@ async def queue_term_result_notifications(
 
     rows = (
         await db.execute(
-            select(StudentEnrollment.id, Student, ResultAccessToken.token_hash)
+            select(
+                StudentEnrollment.id,
+                Student,
+                ResultAccessToken.token_hash,
+                TermReportCard.is_withheld,
+            )
             .join(Student, Student.id == StudentEnrollment.student_id)
             .join(
                 TermReportCard,
@@ -701,12 +719,19 @@ async def queue_term_result_notifications(
             )
         )
     ).all()
-    verified_pairs = {(eid, th): stu for eid, stu, th in rows}
+    verified_pairs = {(eid, th): (stu, is_withheld) for eid, stu, th, is_withheld in rows}
 
     recipients: list[dict[str, str]] = []
+    skipped_withheld = 0
     for item in req.result_links:
-        student = verified_pairs.get((item.student_enrollment_id, _hash_token(item.token)))
-        if student is None or not student.guardian_email:
+        match = verified_pairs.get((item.student_enrollment_id, _hash_token(item.token)))
+        if match is None:
+            continue
+        student, is_withheld = match
+        if is_withheld:
+            skipped_withheld += 1
+            continue
+        if not student.guardian_email:
             continue
         recipients.append(
             {
@@ -731,13 +756,20 @@ async def queue_term_result_notifications(
         action="TERM_RESULT_NOTIFICATIONS_QUEUED",
         resource_type="AcademicTerm",
         resource_id=term.id,
-        diff_payload={"notifications_queued": len(recipients)},
+        diff_payload={
+            "notifications_queued": len(recipients),
+            "skipped_withheld": skipped_withheld,
+        },
     )
     await db.commit()
+    message = f"Queued {len(recipients)} parent result notification(s)."
+    if skipped_withheld:
+        message += f" {skipped_withheld} withheld result(s) were skipped."
     return NotifyTermResultsResponse(
         academic_term_id=term.id,
         notifications_queued=len(recipients),
-        message=f"Queued {len(recipients)} parent result notification(s).",
+        skipped_withheld=skipped_withheld,
+        message=message,
     )
 
 
@@ -835,13 +867,14 @@ async def list_report_cards(
         TermReportCard.cumulative_average_percentage, TermReportCard.overall_percentage
     )
 
-    students_computed, avg_score, passing_count, any_published = (
+    students_computed, avg_score, passing_count, any_published, withheld_count = (
         await db.execute(
             select(
                 func.count(),
                 func.avg(average_expr),
                 func.sum(case((average_expr >= pass_mark, 1), else_=0)),
                 func.bool_or(TermReportCard.publication_status == "PUBLISHED"),
+                func.sum(case((TermReportCard.is_withheld.is_(True), 1), else_=0)),
             )
             .select_from(TermReportCard)
             .join(StudentEnrollment, StudentEnrollment.id == TermReportCard.student_enrollment_id)
@@ -930,6 +963,9 @@ async def list_report_cards(
             teacher_comment=card.teacher_comment,
             principal_comment=card.principal_comment,
             publication_status=card.publication_status,
+            is_withheld=card.is_withheld,
+            withheld_reason=card.withheld_reason,
+            withheld_at=card.withheld_at,
         )
         for card, student, cg_name in paged_rows
     ]
@@ -941,8 +977,71 @@ async def list_report_cards(
             class_average=class_average,
             pass_rate=pass_rate,
             term_status=term_status,
+            withheld_count=int(withheld_count or 0),
         ),
         meta=PageMeta(page=page, page_size=page_size, total=total, total_pages=total_pages),
+    )
+
+
+async def bulk_update_report_card_holds(
+    db: AsyncSession,
+    school_id: UUID,
+    req: BulkReportCardHoldRequest,
+    current_user: User,
+    audit: AuditContext,
+) -> BulkReportCardHoldResponse:
+    report_card_ids = list(dict.fromkeys(req.report_card_ids))
+    cards = (
+        (
+            await db.execute(
+                select(TermReportCard).where(
+                    TermReportCard.school_id == school_id,
+                    TermReportCard.id.in_(report_card_ids),
+                    TermReportCard.deleted_at.is_(None),
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    if not cards:
+        raise ResourceNotFoundException("report cards", report_card_ids[0])
+
+    now = datetime.now(UTC)
+    reason = (req.withheld_reason or "").strip() or "Outstanding school fee clearance"
+    for card in cards:
+        if req.is_withheld:
+            card.is_withheld = True
+            card.withheld_reason = reason
+            card.withheld_at = now
+            card.withheld_by_id = current_user.id
+        else:
+            card.is_withheld = False
+            card.withheld_reason = None
+            card.withheld_at = None
+            card.withheld_by_id = None
+
+    await db.flush()
+    record_audit_log(
+        db,
+        audit,
+        action="REPORT_CARD_HOLD_UPDATED",
+        resource_type="TermReportCard",
+        resource_id=cards[0].id,
+        diff_payload={
+            "report_card_ids": [str(c.id) for c in cards],
+            "is_withheld": req.is_withheld,
+            "withheld_reason": reason if req.is_withheld else None,
+        },
+    )
+    await db.commit()
+
+    count = len(cards)
+    action_label = "put on hold" if req.is_withheld else "released for parent access"
+    return BulkReportCardHoldResponse(
+        updated_count=count,
+        is_withheld=req.is_withheld,
+        message=f"{count} report card(s) {action_label}.",
     )
 
 
