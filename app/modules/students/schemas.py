@@ -394,6 +394,10 @@ class AttendanceOverviewSummaryResponse(BaseModel):
     present_today_pct: float
     classes_marked_today: int
     total_classes: int
+    pending_classes_count: int = 0
+    completion_percentage: float = 0.0
+    total_present_marked: int = 0
+    total_enrolled_marked: int = 0
     manual_overrides: int
     classes: list[ClassAttendanceOverviewItem] = Field(default_factory=list)
 

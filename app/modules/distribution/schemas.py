@@ -171,6 +171,8 @@ class ReportCardListSummary(BaseModel):
     pass_rate: float | None = None
     term_status: str
     withheld_count: int = 0
+    teacher_remarks_missing: int = 0
+    principal_remarks_missing: int = 0
 
 
 class ReportCardListResponse(BaseModel):

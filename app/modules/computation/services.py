@@ -1,4 +1,4 @@
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 from uuid import UUID
 
 from sqlalchemy import Select, select
@@ -875,6 +875,7 @@ async def get_broadsheet(
     start = (page - 1) * page_size
     end = start + page_size
     total_pages = max(1, (total + page_size - 1) // page_size) if total > 0 else 0
+    class_average, pass_rate = _compute_broadsheet_kpis(rows, config)
     return BroadsheetResponse(
         academic_term_id=term.id,
         class_group_id=class_group.id,
@@ -884,6 +885,8 @@ async def get_broadsheet(
         department_name=department.name if department else None,
         academic_term_name=term.name,
         total_students=total,
+        class_average=class_average,
+        pass_rate=pass_rate,
         students=rows[start:end],
         meta=PageMeta(page=page, page_size=page_size, total=total, total_pages=total_pages),
     )
@@ -1104,6 +1107,7 @@ async def get_filtered_broadsheet(
     start = (page - 1) * page_size
     end = start + page_size
     total_pages = max(1, (total + page_size - 1) // page_size) if total > 0 else 0
+    class_average, pass_rate = _compute_broadsheet_kpis(rows, config)
     return BroadsheetResponse(
         academic_term_id=term.id,
         class_group_id=None,
@@ -1113,9 +1117,31 @@ async def get_filtered_broadsheet(
         department_name=department.name if department else None,
         academic_term_name=term.name,
         total_students=total,
+        class_average=class_average,
+        pass_rate=pass_rate,
         students=rows[start:end],
         meta=PageMeta(page=page, page_size=page_size, total=total, total_pages=total_pages),
     )
+
+
+def _compute_broadsheet_kpis(
+    rows: list[StudentBroadsheetRow],
+    config: SchoolConfiguration,
+) -> tuple[str | None, float | None]:
+    if not rows:
+        return None, None
+    thresholds = (config.annual_results_schema or {}).get("promotion_thresholds", {})
+    pass_mark = Decimal(str(thresholds.get("promoted_min_percentage", "50.00")))
+    avg = (sum((row.percentage for row in rows), Decimal("0.00")) / Decimal(len(rows))).quantize(
+        Decimal("0.01"), rounding=ROUND_HALF_UP
+    )
+    passing = sum(1 for row in rows if row.percentage >= pass_mark)
+    pass_rate = float(
+        ((Decimal(passing) / Decimal(len(rows))) * Decimal("100")).quantize(
+            Decimal("0.1"), rounding=ROUND_HALF_UP
+        )
+    )
+    return str(avg), pass_rate
 
 
 def promotion_decision_values() -> list[str]:

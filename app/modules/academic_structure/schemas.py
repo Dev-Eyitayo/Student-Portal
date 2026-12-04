@@ -5,7 +5,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from app.modules.common.schemas import PageMeta
+from app.modules.common.schemas import Page, PageMeta
 
 
 class LevelCategory(StrEnum):
@@ -166,6 +166,11 @@ class ArmResponse(BaseModel):
     deleted_at: datetime | None = None
 
 
+class ClassGroupListSummary(BaseModel):
+    total: int = 0
+    without_class_teacher: int = 0
+
+
 class ClassGroupCreateRequest(BaseModel):
     academic_session_id: UUID
     academic_level_id: UUID
@@ -253,6 +258,10 @@ class ClassGroupResponse(BaseModel):
     created_at: datetime
     updated_at: datetime
     deleted_at: datetime | None = None
+
+
+class ClassGroupListResponse(Page[ClassGroupResponse]):
+    summary: ClassGroupListSummary | None = None
 
 
 class DashboardAttentionItem(BaseModel):

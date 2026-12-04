@@ -69,6 +69,8 @@ class BroadsheetResponse(BaseModel):
     department_name: str | None = None
     academic_term_name: str
     total_students: int
+    class_average: str | None = None
+    pass_rate: float | None = None
     students: list[StudentBroadsheetRow]
     meta: PageMeta | None = None
 

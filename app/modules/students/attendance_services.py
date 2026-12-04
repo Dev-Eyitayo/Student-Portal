@@ -949,6 +949,19 @@ async def get_attendance_overview_summary(
         )
     ).scalar_one()
 
+    pending_classes_count = max(0, total_classes - classes_marked_today)
+    completion_percentage = (
+        float(
+            ((Decimal(classes_marked_today) / Decimal(total_classes)) * Decimal("100")).quantize(
+                Decimal("0.1"), rounding=ROUND_HALF_UP
+            )
+        )
+        if total_classes
+        else 0.0
+    )
+    total_present_marked = sum(c["present_count"] for c in classes if c["marked"])
+    total_enrolled_marked = sum(c["student_count"] for c in classes if c["marked"])
+
     return {
         "academic_term_id": term.id,
         "target_date": check_date,
@@ -956,6 +969,10 @@ async def get_attendance_overview_summary(
         "present_today_pct": present_today_pct,
         "classes_marked_today": classes_marked_today,
         "total_classes": total_classes,
+        "pending_classes_count": pending_classes_count,
+        "completion_percentage": completion_percentage,
+        "total_present_marked": total_present_marked,
+        "total_enrolled_marked": total_enrolled_marked,
         "manual_overrides": manual_overrides,
         "classes": classes,
     }
