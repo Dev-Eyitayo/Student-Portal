@@ -62,7 +62,7 @@ services:
     container_name: olivet_migrate
     env_file: *prod-env
     command: ["alembic", "upgrade", "head"]
-    restart: "no"
+    restart: on-failure
     logging: *default-logging
 
   api:

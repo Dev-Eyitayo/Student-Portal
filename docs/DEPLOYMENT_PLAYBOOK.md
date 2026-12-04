@@ -153,14 +153,14 @@ Start everything with one command:
 
 ```bash
 cd /opt/olivet
-docker compose -f docker-compose.prod.yml --env-file .env.prod pull && \
-docker compose -f docker-compose.prod.yml --env-file .env.prod up -d
+docker compose -f docker-compose.prod.yml --profile local-db --env-file .env.prod pull && \
+docker compose -f docker-compose.prod.yml --profile local-db --env-file .env.prod up -d
 ```
 
 Verify all services are healthy:
 
 ```bash
-docker compose -f docker-compose.prod.yml --env-file .env.prod ps
+docker compose -f docker-compose.prod.yml --profile local-db --env-file .env.prod ps
 ```
 
 ---
@@ -255,9 +255,9 @@ Add to crontab (`crontab -e`):
 # On the VPS (for backend updates — pulls pre-built GHCR image & auto-runs migrations)
 cd /opt/olivet
 git pull origin main
-docker compose -f docker-compose.prod.yml --env-file .env.prod pull
-docker compose -f docker-compose.prod.yml --env-file .env.prod up -d
-docker compose -f docker-compose.prod.yml --env-file .env.prod ps
+docker compose -f docker-compose.prod.yml --profile local-db --env-file .env.prod pull
+docker compose -f docker-compose.prod.yml --profile local-db --env-file .env.prod up -d
+docker compose -f docker-compose.prod.yml --profile local-db --env-file .env.prod ps
 ```
 
 Frontend updates deploy automatically via Cloudflare Pages whenever you push to `master`.
