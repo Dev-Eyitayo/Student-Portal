@@ -437,6 +437,8 @@ async def test_attendance_marking_summary_and_report_card_verification_lifecycle
             )
         ).json()["data"]
         assert rc_list["summary"]["withheld_count"] == 1
+        assert rc_list["summary"]["teacher_remarks_missing"] == 0
+        assert rc_list["summary"]["principal_remarks_missing"] == 0
         assert rc_list["items"][0]["is_withheld"] is True
         assert rc_list["items"][0]["withheld_reason"] == "Outstanding school fees"
 

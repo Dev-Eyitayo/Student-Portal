@@ -20,6 +20,7 @@ from app.modules.academic_structure.schemas import (
     ArmResponse,
     ArmUpdateRequest,
     ClassGroupCreateRequest,
+    ClassGroupListResponse,
     ClassGroupPromoteJobResponse,
     ClassGroupPromoteJobStatusResponse,
     ClassGroupPromoteRequest,
@@ -607,7 +608,7 @@ async def retire_arm(
 
 @class_groups_router.get(
     "",
-    response_model=SuccessResponse[Page[ClassGroupResponse]],
+    response_model=SuccessResponse[ClassGroupListResponse],
 )
 async def list_class_groups(
     page: int = Query(1, ge=1),
@@ -620,7 +621,7 @@ async def list_class_groups(
     current_user: User = Depends(get_current_authenticated_user),
     db: AsyncSession = Depends(get_tenant_db),
 ):
-    items, meta = await services.list_class_groups(
+    items, meta, summary = await services.list_class_groups(
         db,
         require_school_id(current_user),
         current_user,
@@ -632,8 +633,8 @@ async def list_class_groups(
         page_size=page_size,
         include_retired=include_retired,
     )
-    return SuccessResponse[Page[ClassGroupResponse]](
-        data=Page[ClassGroupResponse](items=items, meta=meta)
+    return SuccessResponse[ClassGroupListResponse](
+        data=ClassGroupListResponse(items=items, meta=meta, summary=summary)
     )
 
 

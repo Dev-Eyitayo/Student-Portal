@@ -25,6 +25,7 @@ from app.modules.academic_structure.schemas import (
     ArmCreateRequest,
     ArmUpdateRequest,
     ClassGroupCreateRequest,
+    ClassGroupListSummary,
     ClassGroupPromoteRequest,
     ClassGroupPromoteResponse,
     ClassGroupUpdateRequest,
@@ -1482,7 +1483,7 @@ async def list_class_groups(
     page_size: int,
     include_retired: bool,
     has_class_teacher: bool | None = None,
-) -> tuple[list[ClassGroup], PageMeta]:
+) -> tuple[list[ClassGroup], PageMeta, ClassGroupListSummary]:
 
     from app.modules.subjects.models import ClassSubject, TeacherAssignment
 
@@ -1542,7 +1543,44 @@ async def list_class_groups(
         stmt = stmt.where(ClassGroup.id.in_(allowed_cg_ids))
     items, meta = await paginate(db, stmt, page=page, page_size=page_size)
     await _enrich_class_groups(db, school_id, items)
-    return items, meta
+
+    summary_stmt = select(
+        func.count(ClassGroup.id),
+        func.count(ClassGroup.id).filter(ClassGroup.class_teacher_id.is_(None)),
+    ).where(ClassGroup.school_id == school_id)
+    if not include_retired:
+        summary_stmt = summary_stmt.where(ClassGroup.deleted_at.is_(None))
+    if session_id is not None:
+        summary_stmt = summary_stmt.where(ClassGroup.academic_session_id == session_id)
+    if level_id is not None:
+        summary_stmt = summary_stmt.where(ClassGroup.academic_level_id == level_id)
+    if department_id is not None:
+        summary_stmt = summary_stmt.where(ClassGroup.department_id == department_id)
+    if has_class_teacher is True:
+        summary_stmt = summary_stmt.where(ClassGroup.class_teacher_id.is_not(None))
+    elif has_class_teacher is False:
+        summary_stmt = summary_stmt.where(ClassGroup.class_teacher_id.is_(None))
+    if scope.has_any_access and not scope.unscoped:
+        summary_stmt = summary_stmt.where(
+            build_scope_filter(
+                scope,
+                department_column=ClassGroup.department_id,
+                academic_level_column=ClassGroup.academic_level_id,
+                class_group_column=ClassGroup.id,
+            )
+        )
+    elif not scope.has_any_access:
+        summary_stmt = summary_stmt.where(ClassGroup.id.in_(allowed_cg_ids))
+    total_count, without_teacher_count = (await db.execute(summary_stmt)).one()
+
+    return (
+        items,
+        meta,
+        ClassGroupListSummary(
+            total=int(total_count or 0),
+            without_class_teacher=int(without_teacher_count or 0),
+        ),
+    )
 
 
 async def create_class_group(

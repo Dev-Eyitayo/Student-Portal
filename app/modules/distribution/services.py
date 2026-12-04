@@ -867,7 +867,15 @@ async def list_report_cards(
         TermReportCard.cumulative_average_percentage, TermReportCard.overall_percentage
     )
 
-    students_computed, avg_score, passing_count, any_published, withheld_count = (
+    (
+        students_computed,
+        avg_score,
+        passing_count,
+        any_published,
+        withheld_count,
+        teacher_remarks_missing,
+        principal_remarks_missing,
+    ) = (
         await db.execute(
             select(
                 func.count(),
@@ -875,6 +883,18 @@ async def list_report_cards(
                 func.sum(case((average_expr >= pass_mark, 1), else_=0)),
                 func.bool_or(TermReportCard.publication_status == "PUBLISHED"),
                 func.sum(case((TermReportCard.is_withheld.is_(True), 1), else_=0)),
+                func.sum(
+                    case(
+                        (func.coalesce(func.btrim(TermReportCard.teacher_comment), "") == "", 1),
+                        else_=0,
+                    )
+                ),
+                func.sum(
+                    case(
+                        (func.coalesce(func.btrim(TermReportCard.principal_comment), "") == "", 1),
+                        else_=0,
+                    )
+                ),
             )
             .select_from(TermReportCard)
             .join(StudentEnrollment, StudentEnrollment.id == TermReportCard.student_enrollment_id)
@@ -978,6 +998,8 @@ async def list_report_cards(
             pass_rate=pass_rate,
             term_status=term_status,
             withheld_count=int(withheld_count or 0),
+            teacher_remarks_missing=int(teacher_remarks_missing or 0),
+            principal_remarks_missing=int(principal_remarks_missing or 0),
         ),
         meta=PageMeta(page=page, page_size=page_size, total=total, total_pages=total_pages),
     )
