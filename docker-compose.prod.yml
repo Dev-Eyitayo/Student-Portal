@@ -113,21 +113,6 @@ services:
       redis:
         condition: service_healthy
 
-  # Optional Cloudflare Tunnel (`--profile tunnel`) for free HTTPS without
-  # paying for a GCP external IPv4 address or managing Nginx/Certbot.
-  cloudflared:
-    image: cloudflare/cloudflared:latest
-    container_name: olivet_cloudflared
-    profiles: ["tunnel"]
-    restart: always
-    env_file: *prod-env
-    command: ["tunnel", "--no-autoupdate", "run"]
-    mem_limit: 64m
-    logging: *default-logging
-    depends_on:
-      api:
-        condition: service_healthy
-
 volumes:
   postgres_data:
   redis_data:
