@@ -72,6 +72,8 @@ class StorageService:
         provider = self.settings.STORAGE_PROVIDER.lower()
 
         if provider == "local":
+            if self.settings.ENVIRONMENT.lower() in {"staging", "production", "prod"}:
+                return relative_path.as_posix()
             destination = Path(self.settings.STORAGE_LOCAL_DIR) / relative_path
             await self._write_bytes(destination, content)
             return relative_path.as_posix()
