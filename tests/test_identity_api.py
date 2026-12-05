@@ -271,3 +271,83 @@ async def test_full_identity_and_onboarding_lifecycle():
             },
         )
         assert res_active_login.status_code == 200, res_active_login.text
+
+
+@pytest.mark.asyncio
+async def test_school_metadata_and_email_verification_flow(monkeypatch):
+    from app.modules.identity import services as identity_services
+    from app.modules.identity import tasks as identity_tasks
+
+    monkeypatch.setattr(identity_services.settings, "REQUIRE_EMAIL_VERIFICATION_ON_LOGIN", True)
+    queued_emails: list[tuple] = []
+
+    class FakeVerifyTask:
+        def delay(self, *args, **kwargs):
+            queued_emails.append(args)
+
+    monkeypatch.setattr(identity_tasks, "send_email_verification_email", FakeVerifyTask())
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        unique_id = uuid.uuid4().hex[:6]
+        email = f"principal.verify.{unique_id}@olivet-test.edu.ng"
+        password = "VerifyStrongPassword123!"
+
+        res_school = await client.post(
+            "/api/v1/identity/schools",
+            json={
+                "name": f"Public Model College {unique_id}",
+                "slug": f"public-model-{unique_id}",
+                "official_code": f"PMC-{unique_id.upper()}",
+                "school_type": "SECONDARY",
+                "school_sector": "PUBLIC",
+                "state": "Oyo",
+                "city": "Oyo",
+                "lga": "Oyo East",
+                "education_zone": "Oyo Central Zone",
+                "governing_board": "Oyo State TESCOM",
+                "address": "10 TESCOM Way, Oyo",
+                "country_code": "NG",
+                "admin_email": email,
+                "admin_first_name": "Bola",
+                "admin_last_name": "Akin",
+                "admin_password": password,
+            },
+        )
+        assert res_school.status_code == 201, res_school.text
+        data = res_school.json()["data"]
+        assert data["lga"] == "Oyo East"
+        assert data["education_zone"] == "Oyo Central Zone"
+        assert data["governing_board"] == "Oyo State TESCOM"
+        assert len(queued_emails) == 1
+
+        # Unverified admin is blocked from logging in
+        blocked = await client.post(
+            "/api/v1/identity/login",
+            json={"email": email, "password": password},
+        )
+        assert blocked.status_code == 403
+        assert blocked.json()["error"]["code"] == "EMAIL_NOT_VERIFIED"
+
+        # Resend verification issues a fresh token
+        resend = await client.post(
+            "/api/v1/identity/resend-verification",
+            json={"email": email},
+        )
+        assert resend.status_code == 200
+        assert len(queued_emails) == 2
+        latest_token = queued_emails[-1][3]
+
+        # Verify magic link token
+        verify = await client.post(
+            "/api/v1/identity/verify-email",
+            json={"token": latest_token},
+        )
+        assert verify.status_code == 200, verify.text
+
+        # Now login succeeds
+        login = await client.post(
+            "/api/v1/identity/login",
+            json={"email": email, "password": password},
+        )
+        assert login.status_code == 200, login.text

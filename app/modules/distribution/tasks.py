@@ -21,7 +21,9 @@ def send_term_result_notifications(
     session_name: str,
     recipients: list[dict[str, str]],
 ) -> dict[str, Any]:
-    app_url = get_settings().APP_URL.rstrip("/")
+    settings = get_settings()
+    app_url = settings.APP_URL.rstrip("/")
+    frontend_url = settings.FRONTEND_APP_URL.rstrip("/")
     sent = 0
     failed = 0
     for item in recipients:
@@ -29,7 +31,7 @@ def send_term_result_notifications(
         guardian_email = item["guardian_email"]
         guardian_name = item.get("guardian_name", "")
         student_name = item.get("student_name", "your ward")
-        magic_link = f"{app_url}/results/verify?token={token}"
+        magic_link = f"{frontend_url}/results/verify?token={token}"
         subject, html = build_term_result_email(
             school_name=school_name,
             term_name=term_name,

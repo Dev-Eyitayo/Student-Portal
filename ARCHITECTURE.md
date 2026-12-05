@@ -404,6 +404,9 @@ CREATE TABLE schools (
     country_code CHAR(2) NOT NULL DEFAULT 'NG',
     state VARCHAR(64) NOT NULL,
     city VARCHAR(64) NOT NULL,
+    lga VARCHAR(64),
+    education_zone VARCHAR(100),
+    governing_board VARCHAR(128),
     address TEXT NOT NULL,
     logo_storage_path VARCHAR(512),
     stamp_image_url VARCHAR(512), -- Official school stamp for digital report cards
@@ -452,6 +455,7 @@ CREATE TABLE users (
     phone_number VARCHAR(32),
     role VARCHAR(32) NOT NULL, -- SUPER_ADMIN, SCHOOL_ADMIN, ACADEMIC_OFFICER, TEACHER
     is_active BOOLEAN NOT NULL DEFAULT TRUE,
+    email_verified_at TIMESTAMPTZ,
     is_mfa_enabled BOOLEAN NOT NULL DEFAULT FALSE,
     mfa_secret VARCHAR(64),
     last_login_at TIMESTAMPTZ,
@@ -713,11 +717,26 @@ CREATE INDEX idx_enrollments_class ON student_enrollments(class_group_id, enroll
 > not `CASCADE` — those child rows are retired (soft-deleted), never hard-deleted
 > as a side effect of retiring their parent.
 
-##### `subjects`, `subject_offerings` & `class_subjects`
+##### `canonical_subjects`, `subjects`, `subject_offerings` & `class_subjects`
 ```sql
+CREATE TABLE canonical_subjects (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    code VARCHAR(24) NOT NULL UNIQUE, -- e.g., 'SSS-MTH', 'TRD-SOLAR'
+    name VARCHAR(128) NOT NULL,
+    level_band VARCHAR(16) NOT NULL CHECK (level_band IN ('PRIMARY', 'JSS', 'SSS', 'TRADE')),
+    track VARCHAR(24) NOT NULL CHECK (track IN ('CORE', 'SCIENCE', 'HUMANITIES', 'BUSINESS', 'TRADE', 'OPTIONAL')),
+    is_elective BOOLEAN NOT NULL DEFAULT FALSE,
+    is_trade_subject BOOLEAN NOT NULL DEFAULT FALSE,
+    is_active BOOLEAN NOT NULL DEFAULT TRUE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+    deleted_at TIMESTAMPTZ NULL
+);
+
 CREATE TABLE subjects (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     school_id UUID NOT NULL REFERENCES schools(id) ON DELETE RESTRICT,
+    canonical_subject_id UUID REFERENCES canonical_subjects(id) ON DELETE SET NULL,
     name VARCHAR(128) NOT NULL, -- e.g., 'General Mathematics', 'Catering Craft Practice'
     code VARCHAR(16) NOT NULL, -- e.g., 'MTH', 'CCP'
     is_elective BOOLEAN NOT NULL DEFAULT FALSE,
@@ -1213,6 +1232,8 @@ This catalog is authoritative. `BACKEND_DEV_PLAN.md`, module routers, tests, and
 | **Identity** | `GET`, `PATCH` | `/api/v1/identity/schools/{school_id}/configuration` | Read or update grading and annual result rules | `SCHOOL_ADMIN` (with `configuration:manage`) |
 | **Identity** | `GET` | `/api/v1/identity/onboarding/templates` | **(LIVE — M8)** Public default-template catalog: configuration defaults and structure template preview | `ANONYMOUS` |
 | **Identity** | `GET`, `PATCH` | `/api/v1/identity/schools/{school_id}/setup` | **(LIVE — M8)** Read or transactionally save the aggregate setup payload (profile, full configuration, branding references, structure status, custom-domain status) | `SCHOOL_ADMIN` (admin-only) |
+| **Identity** | `POST` | `/api/v1/identity/verify-email` | Verify newly registered admin email address via single-use magic link token | `ANONYMOUS` |
+| **Identity** | `POST` | `/api/v1/identity/resend-verification` | Resend email verification magic link (rate-limited, anti-enumeration) | `ANONYMOUS` |
 | **Identity** | `POST` | `/api/v1/identity/schools/{school_id}/branding/uploads` | **(LIVE — M8)** Multipart upload of logo, stamp, and principal signature; local storage for pilot | `SCHOOL_ADMIN` (admin-only) |
 | **Identity** | `POST` | `/api/v1/identity/login` | Authenticate and issue tokens | `ANONYMOUS` |
 | **Identity** | `POST` | `/api/v1/identity/refresh` | Rotate refresh token | `ANONYMOUS` |
@@ -1254,6 +1275,8 @@ This catalog is authoritative. `BACKEND_DEV_PLAN.md`, module routers, tests, and
 | **Enrollments** | `GET`, `PATCH` | `/api/v1/enrollments/{enrollment_id}` | Read or update an enrollment | `SCHOOL_ADMIN`, `ACADEMIC_OFFICER` |
 | **Enrollments** | `GET`, `POST` | `/api/v1/enrollments/{enrollment_id}/subject-registrations` | List or register subjects for an enrollment | `ACADEMIC_OFFICER`, `TEACHER` (Form Master) |
 | **Enrollments** | `DELETE` | `/api/v1/enrollments/{enrollment_id}/subject-registrations/{registration_id}` | Deactivate a student's subject registration | `ACADEMIC_OFFICER`, `TEACHER` (Form Master) |
+| **Subjects** | `GET` | `/api/v1/subjects/canonical` | List global NERDC/WAEC canonical subjects catalog | `Authenticated` |
+| **Subjects** | `POST` | `/api/v1/subjects/from-canonical` | Bulk-create school subjects from selected canonical subject IDs | `SCHOOL_ADMIN`, `ACADEMIC_OFFICER` |
 | **Subjects** | `GET`, `POST` | `/api/v1/subjects` | List or create subjects | `SCHOOL_ADMIN`, `ACADEMIC_OFFICER` |
 | **Subjects** | `GET`, `PATCH`, `DELETE` | `/api/v1/subjects/{subject_id}` | Read, update, or retire a subject | `SCHOOL_ADMIN`, `ACADEMIC_OFFICER` |
 | **Subjects** | `GET` | `/api/v1/subjects/{subject_id}/qualified-teachers` | List teachers tagged as taking this subject (suggested pool for teacher assignment) | `SCHOOL_ADMIN`, `ACADEMIC_OFFICER` |

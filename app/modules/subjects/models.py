@@ -28,10 +28,41 @@ if TYPE_CHECKING:
     from app.modules.students.models import StudentEnrollment
 
 
+class CanonicalSubject(Base, TimestampMixin):
+    """Global NERDC/WAEC-aligned subject catalog for cross-school analytics."""
+
+    __tablename__ = "canonical_subjects"
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=generate_uuid7)
+    code: Mapped[str] = mapped_column(String(24), unique=True, index=True, nullable=False)
+    name: Mapped[str] = mapped_column(String(128), nullable=False)
+    level_band: Mapped[str] = mapped_column(String(16), nullable=False, index=True)
+    track: Mapped[str] = mapped_column(String(24), default="CORE", nullable=False)
+    is_elective: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    is_trade_subject: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+
+    __table_args__ = (
+        CheckConstraint(
+            "level_band IN ('PRIMARY', 'JSS', 'SSS', 'TRADE')",
+            name="chk_canonical_subjects_level_band",
+        ),
+        CheckConstraint(
+            "track IN ('CORE', 'SCIENCE', 'HUMANITIES', 'BUSINESS', 'TRADE', 'OPTIONAL')",
+            name="chk_canonical_subjects_track",
+        ),
+    )
+
+
 class Subject(Base, TenantMixin, TimestampMixin):
     __tablename__ = "subjects"
 
     id: Mapped[UUID] = mapped_column(primary_key=True, default=generate_uuid7)
+    canonical_subject_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey("canonical_subjects.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
     name: Mapped[str] = mapped_column(String(128), nullable=False)  # e.g., 'General Mathematics'
     code: Mapped[str] = mapped_column(String(16), nullable=False)  # e.g., 'MTH', 'CCP'
     is_elective: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
@@ -45,8 +76,16 @@ class Subject(Base, TenantMixin, TimestampMixin):
             unique=True,
             postgresql_where=text("deleted_at IS NULL"),
         ),
+        Index(
+            "uq_school_canonical_subject_active",
+            "school_id",
+            "canonical_subject_id",
+            unique=True,
+            postgresql_where=text("canonical_subject_id IS NOT NULL AND deleted_at IS NULL"),
+        ),
     )
 
+    canonical_subject: Mapped[Optional["CanonicalSubject"]] = relationship("CanonicalSubject")
     offerings: Mapped[list["SubjectOffering"]] = relationship(
         "SubjectOffering", back_populates="subject", passive_deletes=True
     )

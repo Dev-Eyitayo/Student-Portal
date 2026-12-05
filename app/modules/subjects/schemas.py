@@ -5,11 +5,24 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field
 
 
+class CanonicalSubjectResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    code: str
+    name: str
+    level_band: str
+    track: str
+    is_elective: bool
+    is_trade_subject: bool
+
+
 class SubjectCreateRequest(BaseModel):
     name: str = Field(..., min_length=2, max_length=128)
     code: str = Field(..., min_length=1, max_length=16)
     is_elective: bool = False
     is_trade_subject: bool = False
+    canonical_subject_id: UUID | None = None
 
 
 class SubjectUpdateRequest(BaseModel):
@@ -17,6 +30,7 @@ class SubjectUpdateRequest(BaseModel):
     code: str | None = Field(None, min_length=1, max_length=16)
     is_elective: bool | None = None
     is_trade_subject: bool | None = None
+    canonical_subject_id: UUID | None = None
 
 
 class SubjectResponse(BaseModel):
@@ -24,6 +38,8 @@ class SubjectResponse(BaseModel):
 
     id: UUID
     school_id: UUID
+    canonical_subject_id: UUID | None = None
+    canonical_subject: CanonicalSubjectResponse | None = None
     name: str
     code: str
     is_elective: bool
@@ -31,6 +47,15 @@ class SubjectResponse(BaseModel):
     created_at: datetime
     updated_at: datetime
     deleted_at: datetime | None = None
+
+
+class SubjectBulkFromCanonicalRequest(BaseModel):
+    canonical_subject_ids: list[UUID] = Field(..., min_length=1, max_length=100)
+
+
+class SubjectBulkFromCanonicalResponse(BaseModel):
+    created: list[SubjectResponse] = Field(default_factory=list)
+    skipped_codes: list[str] = Field(default_factory=list)
 
 
 class OfferingCreateRequest(BaseModel):

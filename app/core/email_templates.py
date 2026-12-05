@@ -352,3 +352,35 @@ def build_password_changed_alert_email(
         footer_note="This is an automated security notice sent whenever your account password is updated.",
     )
     return subject, html
+
+
+def build_email_verification_email(
+    *,
+    first_name: str,
+    school_name: str,
+    verify_url: str,
+    expire_hours: int,
+    app_url: str,
+) -> tuple[str, str]:
+    subject = f"Verify your email for {school_name} on Olive"
+    html = render_olive_email(
+        title=subject,
+        preheader=f"Confirm your email address to activate {school_name} on Olive.",
+        header_title=school_name,
+        header_subtitle="Email Verification",
+        logo_url=f"{app_url.rstrip('/')}/logo.png",
+        greeting=f"Hello {first_name},",
+        paragraphs=[
+            f"Welcome to Olive! Your school account for {school_name} has been created.",
+            f"Please confirm your email address using the link below before signing in. This link expires in {expire_hours} hours.",
+        ],
+        cta_label="Verify email address",
+        cta_url=verify_url,
+        meta_rows=[
+            ("School", school_name),
+            ("Link validity", f"{expire_hours} hours"),
+        ],
+        sign_off_name="Olive Onboarding Team",
+        footer_note="If you did not register a school on Olive, you can safely ignore this email.",
+    )
+    return subject, html

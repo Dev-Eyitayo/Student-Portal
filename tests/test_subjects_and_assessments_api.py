@@ -1316,3 +1316,68 @@ async def test_calculate_term_broadsheet_and_publish_term_lifecycle():
             headers=admin_headers,
         )
         assert recalc_after_unlock.status_code == 409, recalc_after_unlock.text
+
+
+@pytest.mark.asyncio
+async def test_canonical_subjects_catalog_and_bulk_seed():
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        unique_id = uuid.uuid4().hex[:6]
+        res_school = await client.post(
+            "/api/v1/identity/schools",
+            json={
+                "name": f"Canonical Test School {unique_id}",
+                "slug": f"canonical-{unique_id}",
+                "official_code": f"CAN-{unique_id.upper()}",
+                "state": "Oyo",
+                "city": "Ibadan",
+                "address": "15 Ring Road, Ibadan",
+                "country_code": "NG",
+                "admin_email": f"admin.can.{unique_id}@olivet-test.edu.ng",
+                "admin_first_name": "Kemi",
+                "admin_last_name": "Ojo",
+                "admin_password": "StrongPassword123!",
+            },
+        )
+        assert res_school.status_code == 201, res_school.text
+        res_login = await client.post(
+            "/api/v1/identity/login",
+            json={
+                "email": f"admin.can.{unique_id}@olivet-test.edu.ng",
+                "password": "StrongPassword123!",
+            },
+        )
+        assert res_login.status_code == 200, res_login.text
+        headers = {"Authorization": f"Bearer {res_login.json()['data']['access_token']}"}
+
+        # List canonical trade subjects
+        trade_resp = await client.get(
+            "/api/v1/subjects/canonical?level_band=TRADE",
+            headers=headers,
+        )
+        assert trade_resp.status_code == 200, trade_resp.text
+        trade_items = trade_resp.json()["data"]
+        assert any(item["code"] == "TRD-SOLAR" for item in trade_items)
+        assert any(item["code"] == "TRD-DAT" for item in trade_items)
+
+        # Bulk seed two canonical subjects
+        picked_ids = [item["id"] for item in trade_items[:2]]
+        bulk_resp = await client.post(
+            "/api/v1/subjects/from-canonical",
+            json={"canonical_subject_ids": picked_ids},
+            headers=headers,
+        )
+        assert bulk_resp.status_code == 201, bulk_resp.text
+        bulk_data = bulk_resp.json()["data"]
+        assert len(bulk_data["created"]) == 2
+        assert all(item["canonical_subject_id"] in picked_ids for item in bulk_data["created"])
+
+        # Re-seeding the same canonical IDs skips duplicates gracefully
+        bulk_again = await client.post(
+            "/api/v1/subjects/from-canonical",
+            json={"canonical_subject_ids": picked_ids},
+            headers=headers,
+        )
+        assert bulk_again.status_code == 201, bulk_again.text
+        assert len(bulk_again.json()["data"]["created"]) == 0
+        assert len(bulk_again.json()["data"]["skipped_codes"]) == 2

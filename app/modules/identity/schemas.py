@@ -88,6 +88,7 @@ class UserResponse(BaseModel):
     phone_number: str | None = None
     role: str
     is_active: bool
+    email_verified_at: datetime | None = None
     is_mfa_enabled: bool
     staff_profile: StaffProfileResponse | None = None
 
@@ -117,6 +118,7 @@ class MeResponse(BaseModel):
     phone_number: str | None = None
     role: str
     is_active: bool
+    email_verified_at: datetime | None = None
     is_mfa_enabled: bool
     staff_profile: StaffProfileResponse | None = None
     permissions: list[str] = Field(default_factory=list)
@@ -208,6 +210,9 @@ class SchoolCreateRequest(BaseModel):
     official_code: str = Field(..., min_length=2, max_length=32)
     state: str = Field(..., min_length=2, max_length=64)
     city: str = Field(..., min_length=2, max_length=64)
+    lga: str | None = Field(None, max_length=64)
+    education_zone: str | None = Field(None, max_length=100)
+    governing_board: str | None = Field(None, max_length=128)
     address: str = Field(..., min_length=5)
     country_code: str = Field("NG", max_length=2)
     admin_email: EmailStr
@@ -228,6 +233,9 @@ class SchoolResponse(BaseModel):
     country_code: str
     state: str
     city: str
+    lga: str | None = None
+    education_zone: str | None = None
+    governing_board: str | None = None
     address: str
     school_type: SchoolType
     school_sector: SchoolSector = SchoolSector.PRIVATE
@@ -414,6 +422,9 @@ class SchoolProfileUpdateRequest(BaseModel):
     official_code: str | None = Field(None, min_length=2, max_length=32)
     state: str | None = Field(None, min_length=2, max_length=64)
     city: str | None = Field(None, min_length=2, max_length=64)
+    lga: str | None = Field(None, max_length=64)
+    education_zone: str | None = Field(None, max_length=100)
+    governing_board: str | None = Field(None, max_length=128)
     address: str | None = Field(None, min_length=5)
     country_code: str | None = Field(None, min_length=2, max_length=2)
     school_type: SchoolType | None = None
@@ -564,6 +575,7 @@ class StaffProfileDetailResponse(BaseModel):
     phone_number: str | None = None
     role: str
     is_active: bool
+    email_verified_at: datetime | None = None
     is_mfa_enabled: bool
     employment_status: str
     staff_id_number: str | None = None
@@ -674,3 +686,18 @@ class ResetPasswordVerifyResponse(BaseModel):
 class ResetPasswordRequest(BaseModel):
     token: str = Field(..., min_length=1)
     new_password: str = Field(..., min_length=8, max_length=128)
+
+
+class VerifyEmailRequest(BaseModel):
+    token: str = Field(..., min_length=1)
+
+
+class ResendVerificationRequest(BaseModel):
+    email: EmailStr
+
+    @field_validator("email", mode="before")
+    @classmethod
+    def normalize_email(cls, value: Any) -> Any:
+        if isinstance(value, str):
+            return value.strip().lower()
+        return value

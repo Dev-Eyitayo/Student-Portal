@@ -10,6 +10,7 @@ from app.modules.common.schemas import MessageResponse, Page, SuccessResponse
 from app.modules.identity.models import User
 from app.modules.subjects import services
 from app.modules.subjects.schemas import (
+    CanonicalSubjectResponse,
     ClassSubjectCreateRequest,
     ClassSubjectResponse,
     MyTeachingAssignmentResponse,
@@ -17,6 +18,8 @@ from app.modules.subjects.schemas import (
     OfferingResponse,
     OfferingUpdateRequest,
     QualifiedTeacherResponse,
+    SubjectBulkFromCanonicalRequest,
+    SubjectBulkFromCanonicalResponse,
     SubjectCreateRequest,
     SubjectRegistrationBulkCreateRequest,
     SubjectRegistrationBulkResponse,
@@ -69,6 +72,49 @@ def _audit_context(request: Request, current_user: User) -> AuditContext:
 # --------------------------------------------------------------------------
 # Subject catalog
 # --------------------------------------------------------------------------
+
+
+@router.get(
+    "/canonical",
+    response_model=SuccessResponse[list[CanonicalSubjectResponse]],
+)
+async def list_canonical_subjects(
+    level_band: str | None = Query(None),
+    is_trade_subject: bool | None = Query(None),
+    q: str | None = Query(None, max_length=64),
+    _current_user: User = Depends(get_current_authenticated_user),
+    db: AsyncSession = Depends(get_tenant_db),
+):
+    items = await services.list_canonical_subjects(
+        db,
+        level_band=level_band,
+        is_trade_subject=is_trade_subject,
+        q=q,
+    )
+    return SuccessResponse[list[CanonicalSubjectResponse]](data=items)
+
+
+@router.post(
+    "/from-canonical",
+    response_model=SuccessResponse[SubjectBulkFromCanonicalResponse],
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(require_permission("subjects:manage"))],
+)
+async def bulk_create_subjects_from_canonical(
+    req: SubjectBulkFromCanonicalRequest,
+    request: Request,
+    current_user: User = Depends(get_current_authenticated_user),
+    db: AsyncSession = Depends(get_tenant_db),
+):
+    created, skipped_codes = await services.bulk_create_subjects_from_canonical(
+        db,
+        _school_id(current_user),
+        req.canonical_subject_ids,
+        _audit_context(request, current_user),
+    )
+    return SuccessResponse[SubjectBulkFromCanonicalResponse](
+        data=SubjectBulkFromCanonicalResponse(created=created, skipped_codes=skipped_codes)
+    )
 
 
 @router.get(

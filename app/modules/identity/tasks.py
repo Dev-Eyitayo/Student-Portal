@@ -13,6 +13,7 @@ from app.core.database import (
     set_tenant_scope,
 )
 from app.core.email_templates import (
+    build_email_verification_email,
     build_password_changed_alert_email,
     build_password_reset_email,
     build_staff_invitation_email,
@@ -46,12 +47,50 @@ def send_staff_invitation_email(
     school_name: str,
     invitation_token: str,
 ) -> dict[str, Any]:
-    app_url = get_settings().APP_URL.rstrip("/")
-    invite_url = f"{app_url}/invite?token={invitation_token}"
+    settings = get_settings()
+    app_url = settings.APP_URL.rstrip("/")
+    frontend_url = settings.FRONTEND_APP_URL.rstrip("/")
+    invite_url = f"{frontend_url}/accept-invite?token={invitation_token}"
     subject, html = build_staff_invitation_email(
         first_name=first_name,
         school_name=school_name,
         invite_url=invite_url,
+        app_url=app_url,
+    )
+    message_id = mail_client.send_sync(
+        to_email=email,
+        to_name=first_name,
+        subject=subject,
+        html=html,
+    )
+    return {"status": "sent", "email": email, "message_id": message_id}
+
+
+@celery_app.task(
+    bind=True,
+    name="app.modules.identity.tasks.send_email_verification_email",
+    autoretry_for=(EmailDeliveryError,),
+    retry_backoff=True,
+    max_retries=3,
+)
+def send_email_verification_email(
+    self,
+    email: str,
+    first_name: str,
+    school_name: str,
+    verify_token: str,
+) -> dict[str, Any]:
+    settings = get_settings()
+    app_url = settings.APP_URL.rstrip("/")
+    frontend_url = settings.FRONTEND_APP_URL.rstrip("/")
+    verify_base_url = settings.FRONTEND_VERIFY_EMAIL_URL or f"{frontend_url}/verify-email"
+    sep = "&" if "?" in verify_base_url else "?"
+    verify_url = f"{verify_base_url}{sep}token={verify_token}"
+    subject, html = build_email_verification_email(
+        first_name=first_name,
+        school_name=school_name,
+        verify_url=verify_url,
+        expire_hours=settings.EMAIL_VERIFICATION_TOKEN_EXPIRE_HOURS,
         app_url=app_url,
     )
     message_id = mail_client.send_sync(
@@ -78,7 +117,8 @@ def send_password_reset_email(
 ) -> dict[str, Any]:
     settings = get_settings()
     app_url = settings.APP_URL.rstrip("/")
-    reset_base_url = settings.FRONTEND_RESET_PASSWORD_URL or f"{app_url}/reset-password"
+    frontend_url = settings.FRONTEND_APP_URL.rstrip("/")
+    reset_base_url = settings.FRONTEND_RESET_PASSWORD_URL or f"{frontend_url}/reset-password"
     sep = "&" if "?" in reset_base_url else "?"
     reset_url = f"{reset_base_url}{sep}token={reset_token}"
     subject, html = build_password_reset_email(

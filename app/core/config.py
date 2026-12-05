@@ -31,6 +31,7 @@ class Settings(BaseSettings):
     SQL_ECHO: bool = False
     APP_NAME: str = "Olive Academic Records Platform"
     APP_URL: str = "http://localhost:8000"
+    FRONTEND_APP_URL: str = "http://localhost:5173"
 
     # Security
     SECRET_KEY: str = "default-insecure-dev-secret-key-change-in-production-1234567890"
@@ -40,6 +41,9 @@ class Settings(BaseSettings):
     PASSWORD_RESET_TOKEN_EXPIRE_MINUTES: int = 20
     PASSWORD_RESET_COOLDOWN_SECONDS: int = 60
     FRONTEND_RESET_PASSWORD_URL: str | None = None
+    EMAIL_VERIFICATION_TOKEN_EXPIRE_HOURS: int = 24
+    FRONTEND_VERIFY_EMAIL_URL: str | None = None
+    REQUIRE_EMAIL_VERIFICATION_ON_LOGIN: bool = True
 
     # Database Configuration - loaded strictly from environment or .env
     POSTGRES_USER: str = "olivet_app"

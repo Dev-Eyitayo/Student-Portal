@@ -15,7 +15,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.core.config import settings
-from app.core.exceptions import ConflictException, ResourceNotFoundException, ValidationException
+from app.core.exceptions import (
+    ConflictException,
+    DomainException,
+    ResourceNotFoundException,
+    ValidationException,
+)
 from app.core.redis import get_redis
 from app.core.security import (
     create_access_token,
@@ -23,6 +28,7 @@ from app.core.security import (
     decode_token,
     hash_password,
     is_token_revoked,
+    revoke_access_token,
     verify_password,
 )
 from app.core.storage import storage_service
@@ -310,6 +316,16 @@ async def authenticate_user(db: AsyncSession, email: str, password: str) -> User
             detail="Your school's account is currently suspended. Please contact your platform administrator.",
         )
 
+    if settings.REQUIRE_EMAIL_VERIFICATION_ON_LOGIN and user.email_verified_at is None:
+        raise DomainException(
+            code="EMAIL_NOT_VERIFIED",
+            message=(
+                "Please verify your email address using the link we sent to your inbox "
+                "before signing in."
+            ),
+            status_code=status.HTTP_403_FORBIDDEN,
+        )
+
     user.last_login_at = datetime.now(UTC)
     await db.commit()
     return user
@@ -378,10 +394,16 @@ async def refresh_user_tokens(db: AsyncSession, refresh_token: str) -> TokenResp
     result = await db.execute(stmt)
     user = result.scalar_one_or_none()
 
-    if not user or not user.is_active:
+    if not user or user.deleted_at is not None or not user.is_active:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="This user account is no longer active. Please contact your school administrator.",
+        )
+
+    if user.school is not None and not user.school.is_active:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Your school's account is currently suspended. Please contact your platform administrator.",
         )
 
     # Check token_valid_after. JWT `iat` has whole-second precision, so the
@@ -394,6 +416,15 @@ async def refresh_user_tokens(db: AsyncSession, refresh_token: str) -> TokenResp
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Your session has been invalidated because your security settings changed. Please sign in again.",
         )
+
+    if jti:
+        exp_ts = payload.get("exp")
+        remaining = (
+            max(int(exp_ts - datetime.now(UTC).timestamp()), 60)
+            if exp_ts
+            else (settings.REFRESH_TOKEN_EXPIRE_DAYS * 86400)
+        )
+        await revoke_access_token(jti, expires_in_seconds=remaining)
 
     return await create_tokens_for_user(user)
 
@@ -439,6 +470,9 @@ async def register_school_with_admin(
         country_code=req.country_code.upper().strip(),
         state=req.state.strip(),
         city=req.city.strip(),
+        lga=req.lga.strip() if req.lga else None,
+        education_zone=req.education_zone.strip() if req.education_zone else None,
+        governing_board=req.governing_board.strip() if req.governing_board else None,
         address=req.address.strip(),
         school_type=school_type.value,
         school_sector=school_sector.value,
@@ -497,6 +531,8 @@ async def register_school_with_admin(
     )
     await db.refresh(school)
     await db.refresh(admin_user)
+
+    await issue_email_verification(admin_user, school.name)
 
     return school, admin_user
 
@@ -733,9 +769,13 @@ async def update_school_setup(
                 "official_code",
                 "state",
                 "city",
+                "lga",
+                "education_zone",
+                "governing_board",
                 "address",
                 "country_code",
                 "school_type",
+                "school_sector",
                 "logo_storage_path",
                 "stamp_image_url",
                 "principal_signature_url",
@@ -770,7 +810,13 @@ async def update_school_setup(
                 db, school_id, School.official_code, normalized_code, "official school code"
             )
             school.official_code = normalized_code
-        for field in ("name", "state", "city", "address", "country_code"):
+        for field in (
+            "name",
+            "state",
+            "city",
+            "address",
+            "country_code",
+        ):
             value = getattr(profile, field)
             if value is not None:
                 setattr(
@@ -778,6 +824,11 @@ async def update_school_setup(
                     field,
                     value.strip().upper() if field == "country_code" else value.strip(),
                 )
+        for nullable_field in ("lga", "education_zone", "governing_board"):
+            if nullable_field in profile.model_fields_set:
+                raw_val = getattr(profile, nullable_field)
+                cleaned = raw_val.strip() if isinstance(raw_val, str) else None
+                setattr(school, nullable_field, cleaned or None)
 
     if req.branding is not None:
         branding: SchoolBrandingPaths = req.branding
@@ -1242,7 +1293,7 @@ async def verify_staff_invitation(
     result = await db.execute(stmt)
     user = result.scalar_one_or_none()
 
-    if not user:
+    if not user or user.deleted_at is not None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="The invited staff account could not be found.",
@@ -1290,7 +1341,7 @@ async def accept_staff_invitation(
     result = await db.execute(stmt)
     user = result.scalar_one_or_none()
 
-    if not user:
+    if not user or user.deleted_at is not None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="The invited staff account could not be found.",
@@ -1304,6 +1355,7 @@ async def accept_staff_invitation(
 
     user.password_hash = await asyncio.to_thread(hash_password, req.password)
     user.is_active = True
+    user.email_verified_at = user.email_verified_at or datetime.now(UTC)
     user.token_valid_after = datetime.now(UTC)
     if user.staff_profile:
         user.staff_profile.employment_status = "ACTIVE"
@@ -2651,15 +2703,21 @@ async def update_school_user(
     }
 
 
-async def _enforce_forgot_password_rate_limit(client_ip: str | None, email: str) -> None:
+async def _enforce_email_rate_limit(
+    *,
+    prefix: str,
+    action_label: str,
+    client_ip: str | None,
+    email: str,
+    cooldown_secs: int,
+) -> None:
     try:
         redis = get_redis()
     except Exception:
         return
 
-    # 1. IP rate limiting: max 10 requests / 15 minutes (900 seconds)
     if client_ip:
-        ip_key = f"rl:pwd_reset:ip:{client_ip}"
+        ip_key = f"rl:{prefix}:ip:{client_ip}"
         try:
             count = await redis.incr(ip_key)
             if count == 1:
@@ -2667,34 +2725,29 @@ async def _enforce_forgot_password_rate_limit(client_ip: str | None, email: str)
             if count > 10:
                 raise HTTPException(
                     status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                    detail="Too many password reset requests from this network. Please wait a few minutes before trying again.",
+                    detail=f"Too many {action_label} requests from this network. Please wait a few minutes before trying again.",
                 )
         except HTTPException:
             raise
         except Exception:
             pass
 
-    # 2. Email rate limiting
     email_hash = hashlib.sha256(email.lower().strip().encode("utf-8")).hexdigest()
-
-    # Per-email cooldown (configurable, default 60s)
-    cooldown_secs = settings.PASSWORD_RESET_COOLDOWN_SECONDS
     if cooldown_secs > 0:
-        cooldown_key = f"rl:pwd_reset:cooldown:{email_hash}"
+        cooldown_key = f"rl:{prefix}:cooldown:{email_hash}"
         try:
             is_new = await redis.set(cooldown_key, "1", ex=cooldown_secs, nx=True)
             if not is_new:
                 raise HTTPException(
                     status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                    detail="A password reset request was recently sent for this account. Please wait a minute before requesting another.",
+                    detail=f"A {action_label} link was recently sent for this account. Please wait a minute before requesting another.",
                 )
         except HTTPException:
             raise
         except Exception:
             pass
 
-    # Per-email hourly limit: max 5 requests / 1 hour (3600 seconds)
-    hour_key = f"rl:pwd_reset:hour:{email_hash}"
+    hour_key = f"rl:{prefix}:hour:{email_hash}"
     try:
         count = await redis.incr(hour_key)
         if count == 1:
@@ -2702,7 +2755,7 @@ async def _enforce_forgot_password_rate_limit(client_ip: str | None, email: str)
         if count > 5:
             raise HTTPException(
                 status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                detail="Too many password reset requests for this account. Please wait an hour before trying again.",
+                detail=f"Too many {action_label} requests for this account. Please wait an hour before trying again.",
             )
     except HTTPException:
         raise
@@ -2710,12 +2763,24 @@ async def _enforce_forgot_password_rate_limit(client_ip: str | None, email: str)
         pass
 
 
-async def _enforce_reset_verify_rate_limit(client_ip: str | None) -> None:
+async def _enforce_forgot_password_rate_limit(client_ip: str | None, email: str) -> None:
+    await _enforce_email_rate_limit(
+        prefix="pwd_reset",
+        action_label="password reset",
+        client_ip=client_ip,
+        email=email,
+        cooldown_secs=settings.PASSWORD_RESET_COOLDOWN_SECONDS,
+    )
+
+
+async def _enforce_reset_verify_rate_limit(
+    client_ip: str | None, prefix: str = "pwd_reset_verify"
+) -> None:
     if not client_ip:
         return
     try:
         redis = get_redis()
-        key = f"rl:pwd_reset_verify:ip:{client_ip}"
+        key = f"rl:{prefix}:ip:{client_ip}"
         count = await redis.incr(key)
         if count == 1:
             await redis.expire(key, 60)
@@ -2792,8 +2857,7 @@ async def verify_password_reset_token(token: str, client_ip: str | None = None) 
     return True
 
 
-async def _atomic_consume_reset_token(redis: Any, token_hash: str) -> str | None:
-    token_key = f"pwd_reset:token:{token_hash}"
+async def _atomic_consume_redis_token(redis: Any, token_key: str) -> str | None:
     try:
         return await redis.getdel(token_key)
     except Exception:
@@ -2808,6 +2872,130 @@ async def _atomic_consume_reset_token(redis: Any, token_hash: str) -> str | None
             return await redis.eval(lua_script, 1, token_key)
         except Exception:
             return None
+
+
+async def _atomic_consume_reset_token(redis: Any, token_hash: str) -> str | None:
+    return await _atomic_consume_redis_token(redis, f"pwd_reset:token:{token_hash}")
+
+
+async def issue_email_verification(user: User, school_name: str) -> None:
+    raw_token = secrets.token_urlsafe(32)
+    token_hash = hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
+    ttl_seconds = settings.EMAIL_VERIFICATION_TOKEN_EXPIRE_HOURS * 3600
+
+    try:
+        redis = get_redis()
+        user_key = f"email_verify:user:{user.id}"
+        old_token_hash = await redis.get(user_key)
+        pipe = redis.pipeline()
+        if old_token_hash:
+            pipe.delete(f"email_verify:token:{old_token_hash}")
+        pipe.set(f"email_verify:token:{token_hash}", str(user.id), ex=ttl_seconds)
+        pipe.set(user_key, token_hash, ex=ttl_seconds)
+        await pipe.execute()
+    except Exception:
+        logger.exception("Failed to persist email verification token in Redis for user %s", user.id)
+        return
+
+    try:
+        from app.modules.identity.tasks import send_email_verification_email
+
+        send_email_verification_email.delay(user.email, user.first_name, school_name, raw_token)
+    except Exception:
+        logger.exception("Failed to enqueue email verification task for user %s", user.id)
+
+
+async def resend_email_verification(
+    db: AsyncSession,
+    email: str,
+    client_ip: str | None = None,
+) -> None:
+    normalized_email = email.strip().lower()
+    await _enforce_email_rate_limit(
+        prefix="email_verify",
+        action_label="email verification",
+        client_ip=client_ip,
+        email=normalized_email,
+        cooldown_secs=settings.PASSWORD_RESET_COOLDOWN_SECONDS,
+    )
+
+    stmt = (
+        select(User)
+        .options(selectinload(User.school))
+        .where(func.lower(User.email) == normalized_email)
+    )
+    user = (await db.execute(stmt)).scalar_one_or_none()
+
+    if (
+        not user
+        or user.deleted_at is not None
+        or not user.is_active
+        or user.email_verified_at is not None
+    ):
+        secrets.token_urlsafe(32)
+        hashlib.sha256(b"dummy_timing_mitigation_token").hexdigest()
+        return
+
+    school_name = user.school.name if user.school else settings.APP_NAME
+    await issue_email_verification(user, school_name)
+
+
+async def verify_email_token(
+    db: AsyncSession,
+    token: str,
+    client_ip: str | None = None,
+) -> None:
+    await _enforce_reset_verify_rate_limit(client_ip, prefix="email_verify_confirm")
+    token_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
+    token_key = f"email_verify:token:{token_hash}"
+    try:
+        redis = get_redis()
+        user_id_str = await redis.get(token_key)
+    except Exception:
+        user_id_str = None
+
+    if not user_id_str:
+        raise ValidationException(
+            "This verification link is invalid or has expired. Please request a new verification email."
+        )
+
+    try:
+        user_id = UUID(user_id_str)
+    except (ValueError, TypeError):
+        raise ValidationException(
+            "This verification link is invalid or has expired. Please request a new verification email."
+        ) from None
+
+    user = (await db.execute(select(User).where(User.id == user_id))).scalar_one_or_none()
+    if not user or user.deleted_at is not None or not user.is_active:
+        raise ValidationException("We could not find an active account for this verification link.")
+
+    if user.email_verified_at is None:
+        user.email_verified_at = datetime.now(UTC)
+        if user.school_id is not None:
+            await _scope_audit_to_school(db, user.school_id)
+            record_audit_log(
+                db,
+                AuditContext(
+                    school_id=user.school_id,
+                    actor_id=user.id,
+                    actor_ip=client_ip or "0.0.0.0",
+                ),
+                action="EMAIL_VERIFIED",
+                resource_type="User",
+                resource_id=user.id,
+                diff_payload={"after": {"email_verified_at": user.email_verified_at.isoformat()}},
+            )
+        await db.commit()
+
+    try:
+        redis = get_redis()
+        pipe = redis.pipeline()
+        pipe.delete(token_key)
+        pipe.delete(f"email_verify:user:{user.id}")
+        await pipe.execute()
+    except Exception:
+        pass
 
 
 async def complete_password_reset(
