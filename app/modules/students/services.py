@@ -1367,7 +1367,9 @@ async def provision_student_batch(
                 .all()
             }
         for s in students:
-            guardian = existing_guardians_by_phone.get(s.guardian_phone)
+            guardian = (
+                existing_guardians_by_phone.get(s.guardian_phone) if s.guardian_phone else None
+            )
             if guardian is None:
                 guardian = Guardian(
                     school_id=school_id,
@@ -1378,7 +1380,8 @@ async def provision_student_batch(
                 )
                 db.add(guardian)
                 await db.flush()
-                existing_guardians_by_phone[guardian.phone] = guardian
+                if guardian.phone:
+                    existing_guardians_by_phone[guardian.phone] = guardian
             db.add(
                 StudentGuardian(
                     school_id=school_id,

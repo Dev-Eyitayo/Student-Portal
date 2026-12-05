@@ -1839,7 +1839,6 @@ async def backfill_compulsory_registrations_for_class_group(
                     StudentSubjectRegistration.school_id == school_id,
                     StudentSubjectRegistration.student_enrollment_id.in_(enrollment_ids),
                     StudentSubjectRegistration.class_subject_id.in_(class_subject_ids),
-                    StudentSubjectRegistration.is_active.is_(True),
                 )
             )
         ).all()

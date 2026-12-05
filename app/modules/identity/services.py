@@ -28,6 +28,7 @@ from app.core.security import (
     decode_token,
     hash_password,
     is_token_revoked,
+    revoke_access_token,
     verify_password,
 )
 from app.core.storage import storage_service
@@ -393,10 +394,16 @@ async def refresh_user_tokens(db: AsyncSession, refresh_token: str) -> TokenResp
     result = await db.execute(stmt)
     user = result.scalar_one_or_none()
 
-    if not user or not user.is_active:
+    if not user or user.deleted_at is not None or not user.is_active:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="This user account is no longer active. Please contact your school administrator.",
+        )
+
+    if user.school is not None and not user.school.is_active:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Your school's account is currently suspended. Please contact your platform administrator.",
         )
 
     # Check token_valid_after. JWT `iat` has whole-second precision, so the
@@ -409,6 +416,15 @@ async def refresh_user_tokens(db: AsyncSession, refresh_token: str) -> TokenResp
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Your session has been invalidated because your security settings changed. Please sign in again.",
         )
+
+    if jti:
+        exp_ts = payload.get("exp")
+        remaining = (
+            max(int(exp_ts - datetime.now(UTC).timestamp()), 60)
+            if exp_ts
+            else (settings.REFRESH_TOKEN_EXPIRE_DAYS * 86400)
+        )
+        await revoke_access_token(jti, expires_in_seconds=remaining)
 
     return await create_tokens_for_user(user)
 
@@ -1277,7 +1293,7 @@ async def verify_staff_invitation(
     result = await db.execute(stmt)
     user = result.scalar_one_or_none()
 
-    if not user:
+    if not user or user.deleted_at is not None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="The invited staff account could not be found.",
@@ -1325,7 +1341,7 @@ async def accept_staff_invitation(
     result = await db.execute(stmt)
     user = result.scalar_one_or_none()
 
-    if not user:
+    if not user or user.deleted_at is not None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="The invited staff account could not be found.",

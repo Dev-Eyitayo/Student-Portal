@@ -1324,7 +1324,11 @@ async def unlock_score_sheet(
     audit: AuditContext,
 ) -> ScoreSheetStatus:
     class_subject = await _get_class_subject(db, school_id, class_subject_id)
-    await _get_term(db, school_id, academic_term_id)
+    term = await _get_term(db, school_id, academic_term_id)
+    if term.is_locked_for_scoring:
+        raise ValidationException(
+            "This academic term is locked for scoring. Please unlock the term first before unlocking individual score sheets."
+        )
     await _check_class_subject_access(db, school_id, class_subject, current_user, "scores:unlock")
 
     sheet_status = await _get_or_create_score_sheet_status(

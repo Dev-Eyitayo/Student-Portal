@@ -13,7 +13,7 @@ from app.core.database import (
     reset_tenant_scope,
     set_tenant_scope,
 )
-from app.core.security import decode_access_token, is_token_revoked
+from app.core.security import decode_access_token, get_client_ip, is_token_revoked
 from app.modules.audit.services import AuditContext
 from app.modules.identity.models import User
 
@@ -35,6 +35,11 @@ async def get_current_authenticated_user(
 ) -> User:
     try:
         payload = decode_access_token(token)
+        if payload.get("type") in {"refresh", "invitation"}:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Your sign-in token is invalid. Please sign in again.",
+            )
         user_id_str: str = payload.get("sub")
         jti: str | None = payload.get("jti")
         iat_ts: float | None = payload.get("iat")
@@ -135,9 +140,8 @@ def require_school_id(current_user: User) -> UUID:
 
 
 def build_audit_context(request: Request, current_user: User) -> AuditContext:
-    client_ip = request.client.host if request.client else "0.0.0.0"
     return AuditContext(
         school_id=require_school_id(current_user),
         actor_id=current_user.id,
-        actor_ip=client_ip,
+        actor_ip=get_client_ip(request),
     )
