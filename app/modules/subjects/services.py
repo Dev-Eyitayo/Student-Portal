@@ -1,9 +1,10 @@
 from datetime import UTC, date, datetime
 from uuid import UUID
 
-from sqlalchemy import Select, func, or_, select
+from sqlalchemy import Select, func, or_, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
 
 from app.core.exceptions import (
     ConflictException,
@@ -25,6 +26,7 @@ from app.modules.common.schemas import PageMeta
 from app.modules.identity.models import StaffProfile, User
 from app.modules.students.models import StudentEnrollment
 from app.modules.subjects.models import (
+    CanonicalSubject,
     ClassSubject,
     StudentSubjectRegistration,
     Subject,
@@ -96,7 +98,11 @@ async def _get_subject(
     *,
     include_retired: bool = False,
 ) -> Subject:
-    stmt = select(Subject).where(Subject.id == subject_id, Subject.school_id == school_id)
+    stmt = (
+        select(Subject)
+        .options(selectinload(Subject.canonical_subject))
+        .where(Subject.id == subject_id, Subject.school_id == school_id)
+    )
     if not include_retired:
         stmt = stmt.where(Subject.deleted_at.is_(None))
     subject = (await db.execute(stmt)).scalar_one_or_none()
@@ -219,6 +225,51 @@ async def _validate_teacher(db: AsyncSession, school_id: UUID, teacher_id: UUID)
 # --------------------------------------------------------------------------
 
 
+async def list_canonical_subjects(
+    db: AsyncSession,
+    *,
+    level_band: str | None = None,
+    is_trade_subject: bool | None = None,
+    q: str | None = None,
+) -> list[CanonicalSubject]:
+    stmt = select(CanonicalSubject).where(
+        CanonicalSubject.is_active.is_(True),
+        CanonicalSubject.deleted_at.is_(None),
+    )
+    if level_band:
+        stmt = stmt.where(CanonicalSubject.level_band == level_band.strip().upper())
+    if is_trade_subject is not None:
+        stmt = stmt.where(CanonicalSubject.is_trade_subject.is_(is_trade_subject))
+    if q and q.strip():
+        pattern = f"%{q.strip()}%"
+        stmt = stmt.where(
+            or_(
+                CanonicalSubject.name.ilike(pattern),
+                CanonicalSubject.code.ilike(pattern),
+            )
+        )
+    stmt = stmt.order_by(
+        CanonicalSubject.level_band.asc(),
+        CanonicalSubject.track.asc(),
+        CanonicalSubject.name.asc(),
+    )
+    return list((await db.execute(stmt)).scalars().all())
+
+
+async def _ensure_canonical_subject_exists(db: AsyncSession, canonical_subject_id: UUID) -> None:
+    exists = (
+        await db.execute(
+            select(CanonicalSubject.id).where(
+                CanonicalSubject.id == canonical_subject_id,
+                CanonicalSubject.is_active.is_(True),
+                CanonicalSubject.deleted_at.is_(None),
+            )
+        )
+    ).scalar_one_or_none()
+    if not exists:
+        raise ResourceNotFoundException("canonical subject", canonical_subject_id)
+
+
 async def list_subjects(
     db: AsyncSession,
     school_id: UUID,
@@ -227,7 +278,11 @@ async def list_subjects(
     page_size: int,
     include_retired: bool,
 ) -> tuple[list[Subject], PageMeta]:
-    stmt = select(Subject).where(Subject.school_id == school_id)
+    stmt = (
+        select(Subject)
+        .options(selectinload(Subject.canonical_subject))
+        .where(Subject.school_id == school_id)
+    )
     if not include_retired:
         stmt = stmt.where(Subject.deleted_at.is_(None))
     stmt = stmt.order_by(Subject.name.asc())
@@ -242,8 +297,11 @@ async def create_subject(
 ) -> Subject:
     code = req.code.strip().upper()
     await _ensure_subject_code_available(db, school_id, code)
+    if req.canonical_subject_id is not None:
+        await _ensure_canonical_subject_exists(db, req.canonical_subject_id)
     subject = Subject(
         school_id=school_id,
+        canonical_subject_id=req.canonical_subject_id,
         name=req.name.strip(),
         code=code,
         is_elective=req.is_elective,
@@ -264,8 +322,116 @@ async def create_subject(
         message="A subject with this code already exists. Please choose another code.",
         code="SUBJECT_CODE_TAKEN",
     )
-    await db.refresh(subject)
-    return subject
+    return await _get_subject(db, school_id, subject.id)
+
+
+async def bulk_create_subjects_from_canonical(
+    db: AsyncSession,
+    school_id: UUID,
+    canonical_subject_ids: list[UUID],
+    audit: AuditContext,
+) -> tuple[list[Subject], list[str]]:
+    unique_ids = list(dict.fromkeys(canonical_subject_ids))
+    canonical_rows = list(
+        (
+            await db.execute(
+                select(CanonicalSubject).where(
+                    CanonicalSubject.id.in_(unique_ids),
+                    CanonicalSubject.is_active.is_(True),
+                    CanonicalSubject.deleted_at.is_(None),
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    if not canonical_rows:
+        raise ValidationException("None of the selected standard subjects could be found.")
+
+    canonical_by_id = {row.id: row for row in canonical_rows}
+    ordered_canonicals = [canonical_by_id[cid] for cid in unique_ids if cid in canonical_by_id]
+
+    # Serialize concurrent canonical bulk-seeding per school to avoid code/canonical races.
+    await db.execute(
+        text("SELECT pg_advisory_xact_lock(hashtext(:lock_key))"),
+        {"lock_key": f"subjects_canonical:{school_id}"},
+    )
+
+    existing_rows = (
+        await db.execute(
+            select(Subject.code, Subject.canonical_subject_id).where(
+                Subject.school_id == school_id,
+                Subject.deleted_at.is_(None),
+            )
+        )
+    ).all()
+    existing_codes = {row.code.upper() for row in existing_rows}
+    existing_canonical_ids = {
+        row.canonical_subject_id for row in existing_rows if row.canonical_subject_id is not None
+    }
+
+    new_subjects: list[Subject] = []
+    skipped_codes: list[str] = []
+
+    for canonical in ordered_canonicals:
+        if canonical.id in existing_canonical_ids:
+            skipped_codes.append(canonical.code)
+            continue
+
+        short_code = canonical.code.split("-", 1)[1] if "-" in canonical.code else canonical.code
+        candidate_code = short_code[:16]
+        if candidate_code in existing_codes:
+            candidate_code = canonical.code[:16]
+        if candidate_code in existing_codes:
+            skipped_codes.append(canonical.code)
+            continue
+
+        existing_codes.add(candidate_code)
+        existing_canonical_ids.add(canonical.id)
+        new_subjects.append(
+            Subject(
+                school_id=school_id,
+                canonical_subject_id=canonical.id,
+                name=canonical.name,
+                code=candidate_code,
+                is_elective=canonical.is_elective,
+                is_trade_subject=canonical.is_trade_subject,
+            )
+        )
+
+    if not new_subjects:
+        return [], skipped_codes
+
+    db.add_all(new_subjects)
+    await db.flush()
+    created_ids = [item.id for item in new_subjects]
+    record_audit_log(
+        db,
+        audit,
+        action="SUBJECTS_BULK_SEEDED_FROM_CANONICAL",
+        resource_type="Subject",
+        resource_id=created_ids[0],
+        diff_payload={"created_count": len(created_ids), "skipped_codes": skipped_codes},
+    )
+    await _commit_or_conflict(
+        db,
+        message="Some selected subjects could not be added because their codes already exist.",
+        code="SUBJECT_CODE_TAKEN",
+    )
+
+    loaded = list(
+        (
+            await db.execute(
+                select(Subject)
+                .options(selectinload(Subject.canonical_subject))
+                .where(Subject.id.in_(created_ids))
+                .order_by(Subject.name.asc())
+            )
+        )
+        .scalars()
+        .all()
+    )
+    return loaded, skipped_codes
 
 
 async def get_subject(db: AsyncSession, school_id: UUID, subject_id: UUID) -> Subject:
@@ -292,6 +458,10 @@ async def update_subject(
         subject.is_elective = req.is_elective
     if req.is_trade_subject is not None:
         subject.is_trade_subject = req.is_trade_subject
+    if "canonical_subject_id" in changes:
+        if req.canonical_subject_id is not None:
+            await _ensure_canonical_subject_exists(db, req.canonical_subject_id)
+        subject.canonical_subject_id = req.canonical_subject_id
 
     await db.flush()
     record_audit_log(
@@ -307,8 +477,7 @@ async def update_subject(
         message="This subject could not be saved because its code conflicts with another subject.",
         code="SUBJECT_CODE_TAKEN",
     )
-    await db.refresh(subject)
-    return subject
+    return await _get_subject(db, school_id, subject.id)
 
 
 async def retire_subject(

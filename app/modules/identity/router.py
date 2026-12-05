@@ -57,6 +57,7 @@ from app.modules.identity.schemas import (
     PermissionCatalogItemResponse,
     PermissionGrantRequest,
     RefreshTokenRequest,
+    ResendVerificationRequest,
     ResetPasswordRequest,
     ResetPasswordVerifyResponse,
     RolePermissionsResponse,
@@ -80,6 +81,7 @@ from app.modules.identity.schemas import (
     UpdateRolePermissionsRequest,
     UserPermissionGrantDetailResponse,
     UserPermissionGrantResponse,
+    VerifyEmailRequest,
 )
 from app.modules.identity.tasks import (
     STAGING_KEY,
@@ -401,6 +403,42 @@ async def logout(
 
 
 @router.post(
+    "/verify-email",
+    response_model=SuccessResponse[MessageResponse],
+    status_code=status.HTTP_200_OK,
+)
+async def verify_email(
+    req: VerifyEmailRequest,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+):
+    """Verify a newly registered user's email address from their magic link token."""
+    await services.verify_email_token(db, req.token, _client_ip(request))
+    return SuccessResponse[MessageResponse](
+        data=MessageResponse(message="Your email address has been verified. You can now sign in.")
+    )
+
+
+@router.post(
+    "/resend-verification",
+    response_model=SuccessResponse[MessageResponse],
+    status_code=status.HTTP_200_OK,
+)
+async def resend_verification(
+    req: ResendVerificationRequest,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+):
+    """Resend an email verification magic link without leaking account existence."""
+    await services.resend_email_verification(db, req.email, _client_ip(request))
+    return SuccessResponse[MessageResponse](
+        data=MessageResponse(
+            message="If an unverified account exists for that email address, we've sent a new verification link."
+        )
+    )
+
+
+@router.post(
     "/forgot-password",
     response_model=SuccessResponse[MessageResponse],
     status_code=status.HTTP_200_OK,
@@ -506,6 +544,7 @@ async def _build_me_response(db: AsyncSession, current_user: User) -> MeResponse
         phone_number=current_user.phone_number,
         role=current_user.role,
         is_active=current_user.is_active,
+        email_verified_at=current_user.email_verified_at,
         is_mfa_enabled=current_user.is_mfa_enabled,
         staff_profile=current_user.staff_profile,
         permissions=permissions,

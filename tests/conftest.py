@@ -4,6 +4,7 @@ import os
 os.environ["ENVIRONMENT"] = "testing"
 os.environ["TESTING"] = "1"
 os.environ["CELERY_TASK_ALWAYS_EAGER"] = "true"
+os.environ.setdefault("REQUIRE_EMAIL_VERIFICATION_ON_LOGIN", "false")
 
 from hypothesis import HealthCheck, settings
 

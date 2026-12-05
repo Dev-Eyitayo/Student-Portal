@@ -29,6 +29,9 @@ class School(Base, TimestampMixin):
     country_code: Mapped[str] = mapped_column(String(2), default="NG", nullable=False)
     state: Mapped[str] = mapped_column(String(64), nullable=False)
     city: Mapped[str] = mapped_column(String(64), nullable=False)
+    lga: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    education_zone: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    governing_board: Mapped[str | None] = mapped_column(String(128), nullable=True, index=True)
     address: Mapped[str] = mapped_column(Text, nullable=False)
     school_type: Mapped[str] = mapped_column(
         String(16), default="SECONDARY", server_default="SECONDARY", nullable=False
@@ -110,6 +113,9 @@ class User(Base, TimestampMixin):
         String(32), nullable=False
     )  # SUPER_ADMIN, SCHOOL_ADMIN, ACADEMIC_OFFICER, TEACHER
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    email_verified_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     is_mfa_enabled: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     mfa_secret: Mapped[str | None] = mapped_column(String(64), nullable=True)
     last_login_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
