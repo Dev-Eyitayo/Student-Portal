@@ -11,6 +11,7 @@ from fastapi import (
     Cookie,
     Depends,
     File,
+    Header,
     HTTPException,
     Query,
     Request,
@@ -29,7 +30,6 @@ from app.core.dependencies import (
     get_current_authenticated_user,
     get_db,
     get_tenant_db,
-    oauth2_scheme,
     require_school_id,
 )
 from app.core.permissions import require_permission, user_has_permission
@@ -103,12 +103,25 @@ REFRESH_COOKIE_PATH = "/api/v1/identity"
 REFRESH_COOKIE_SECURE = settings.ENVIRONMENT not in ("development", "testing", "test")
 
 
-def _set_refresh_cookie(response: Response, refresh_token: str) -> None:
+def _set_refresh_cookie(
+    response: Response, refresh_token: str, *, remember_me: bool = False
+) -> None:
     """Stores the refresh token in an HTTP-only cookie scoped to the identity API."""
     response.set_cookie(
         key=REFRESH_COOKIE_NAME,
         value=refresh_token,
-        max_age=settings.REFRESH_TOKEN_EXPIRE_DAYS * 24 * 60 * 60,
+        max_age=(settings.REFRESH_TOKEN_EXPIRE_DAYS * 24 * 60 * 60) if remember_me else None,
+        path=REFRESH_COOKIE_PATH,
+        httponly=True,
+        secure=REFRESH_COOKIE_SECURE,
+        samesite="lax",
+    )
+
+
+def _clear_refresh_cookie(response: Response) -> None:
+    """Clears the HTTP-only refresh cookie using matching attributes."""
+    response.delete_cookie(
+        key=REFRESH_COOKIE_NAME,
         path=REFRESH_COOKIE_PATH,
         httponly=True,
         secure=REFRESH_COOKIE_SECURE,
@@ -330,22 +343,30 @@ async def login(
     The refresh token is also stored in an HTTP-only cookie.
     """
     user = await services.authenticate_user(db, req.email, req.password)
-    tokens = await services.create_tokens_for_user(user)
-    _set_refresh_cookie(response, tokens.refresh_token)
+    tokens = await services.create_tokens_for_user(user, remember_me=req.remember_me)
+    _set_refresh_cookie(response, tokens.refresh_token, remember_me=req.remember_me)
     return SuccessResponse[TokenResponse](data=tokens)
 
 
 @router.post("/refresh", response_model=SuccessResponse[TokenResponse])
 async def refresh_token(
-    req: RefreshTokenRequest,
     response: Response,
+    req: RefreshTokenRequest | None = Body(default=None),
+    refresh_cookie: str | None = Cookie(default=None, alias=REFRESH_COOKIE_NAME),
     db: AsyncSession = Depends(get_db),
 ):
     """
-    Exchanges a valid refresh token for a fresh access and refresh token pair.
+    Exchanges a valid refresh token (from HTTP-only cookie or request body)
+    for a fresh access and refresh token pair.
     """
-    tokens = await services.refresh_user_tokens(db, req.refresh_token)
-    _set_refresh_cookie(response, tokens.refresh_token)
+    raw_refresh = (req.refresh_token if req else None) or refresh_cookie
+    if not raw_refresh:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Your session has expired. Please sign in again.",
+        )
+    tokens, remember_me = await services.refresh_user_tokens(db, raw_refresh)
+    _set_refresh_cookie(response, tokens.refresh_token, remember_me=remember_me)
     return SuccessResponse[TokenResponse](data=tokens)
 
 
@@ -358,28 +379,40 @@ async def logout(
     response: Response,
     req: LogoutRequest | None = Body(default=None),
     refresh_cookie: str | None = Cookie(default=None, alias=REFRESH_COOKIE_NAME),
-    token: str = Depends(oauth2_scheme),
-    current_user: User = Depends(get_current_authenticated_user),
+    authorization: str | None = Header(default=None),
 ):
     """
     Revokes the current access token and the associated refresh token by adding
     their jti values to the revocation store for their remaining lifetimes.
+    Supports cookie-only sign-out so offline logout retries can revoke and clear
+    the HTTP-only refresh cookie even after the short-lived access token expires.
     """
-    try:
-        payload = decode_access_token(token)
-        jti = payload.get("jti")
-        if jti:
-            await revoke_access_token(
-                jti,
-                expires_in_seconds=_remaining_ttl(
-                    payload.get("exp"), settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60
-                ),
-            )
-    except Exception:
-        # Even if access token decoding fails, a clean sign-out response is returned.
-        pass
-
+    token = (
+        authorization.removeprefix("Bearer ").strip()
+        if authorization and authorization.lower().startswith("bearer ")
+        else None
+    )
     refresh_token = (req.refresh_token if req else None) or refresh_cookie
+    if not token and not refresh_token:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Not authenticated.",
+        )
+
+    if token:
+        try:
+            payload = decode_access_token(token)
+            jti = payload.get("jti")
+            if jti:
+                await revoke_access_token(
+                    jti,
+                    expires_in_seconds=_remaining_ttl(
+                        payload.get("exp"), settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60
+                    ),
+                )
+        except Exception:
+            # Even if access token decoding fails, a clean sign-out response is returned.
+            pass
     if refresh_token:
         try:
             refresh_payload = decode_access_token(refresh_token)
@@ -396,7 +429,7 @@ async def logout(
             # A malformed or already-expired refresh token does not block sign-out.
             pass
 
-    response.delete_cookie(REFRESH_COOKIE_NAME, path=REFRESH_COOKIE_PATH)
+    _clear_refresh_cookie(response)
     return SuccessResponse[MessageResponse](
         data=MessageResponse(message="You have been successfully signed out.")
     )
@@ -502,7 +535,7 @@ async def reset_password(
         client_ip=_client_ip(request),
         user_agent=user_agent,
     )
-    response.delete_cookie(REFRESH_COOKIE_NAME, path=REFRESH_COOKIE_PATH)
+    _clear_refresh_cookie(response)
     return SuccessResponse[MessageResponse](
         data=MessageResponse(
             message="Your password has been reset. You can now sign in with your new password."
@@ -648,7 +681,7 @@ async def accept_invitation(
     and returning initial session tokens.
     """
     _, tokens = await services.accept_staff_invitation(db, req, _client_ip(request))
-    _set_refresh_cookie(response, tokens.refresh_token)
+    _set_refresh_cookie(response, tokens.refresh_token, remember_me=False)
     return SuccessResponse[TokenResponse](data=tokens)
 
 

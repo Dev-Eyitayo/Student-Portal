@@ -23,12 +23,11 @@ from app.core.exceptions import (
 )
 from app.core.redis import get_redis
 from app.core.security import (
+    consume_refresh_token,
     create_access_token,
     create_refresh_token,
     decode_token,
     hash_password,
-    is_token_revoked,
-    revoke_access_token,
     verify_password,
 )
 from app.core.storage import storage_service
@@ -331,7 +330,7 @@ async def authenticate_user(db: AsyncSession, email: str, password: str) -> User
     return user
 
 
-async def create_tokens_for_user(user: User) -> TokenResponse:
+async def create_tokens_for_user(user: User, remember_me: bool = False) -> TokenResponse:
     extra_claims = {
         "school_id": str(user.school_id) if user.school_id else None,
         "role": user.role,
@@ -343,9 +342,14 @@ async def create_tokens_for_user(user: User) -> TokenResponse:
         role=user.role,
         extra_claims=extra_claims,
     )
+    refresh_delta = (
+        timedelta(days=settings.REFRESH_TOKEN_EXPIRE_DAYS) if remember_me else timedelta(hours=12)
+    )
     refresh_token = create_refresh_token(
         subject=str(user.id),
         school_id=user.school_id,
+        expires_delta=refresh_delta,
+        extra_claims={"rem": remember_me},
     )
     return TokenResponse(
         access_token=access_token,
@@ -355,7 +359,7 @@ async def create_tokens_for_user(user: User) -> TokenResponse:
     )
 
 
-async def refresh_user_tokens(db: AsyncSession, refresh_token: str) -> TokenResponse:
+async def refresh_user_tokens(db: AsyncSession, refresh_token: str) -> tuple[TokenResponse, bool]:
     try:
         payload = decode_token(refresh_token)
     except Exception:
@@ -370,13 +374,41 @@ async def refresh_user_tokens(db: AsyncSession, refresh_token: str) -> TokenResp
             detail="Invalid refresh token provided. Please sign in again.",
         )
 
-    # A signed-out refresh token must not be exchangeable for a new session.
+    # Atomically consume the refresh token jti before minting new tokens.
+    # Distinguish explicit logout ('revoked') from replay of an already-rotated
+    # refresh token ('rotated'), which triggers global session invalidation.
     jti = payload.get("jti")
-    if jti and await is_token_revoked(jti):
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="This session has been signed out. Please sign in again to continue.",
+    if jti:
+        exp_ts = payload.get("exp")
+        remaining = (
+            max(int(exp_ts - datetime.now(UTC).timestamp()), 60)
+            if exp_ts
+            else (settings.REFRESH_TOKEN_EXPIRE_DAYS * 86400)
         )
+        consume_state = await consume_refresh_token(jti, expires_in_seconds=remaining)
+        if consume_state == "revoked":
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="This session has been signed out. Please sign in again to continue.",
+            )
+        if consume_state == "rotated":
+            reused_sub = payload.get("sub")
+            if reused_sub:
+                try:
+                    reused_user = (
+                        await db.execute(select(User).where(User.id == UUID(reused_sub)))
+                    ).scalar_one_or_none()
+                    if reused_user is not None:
+                        reused_user.token_valid_after = datetime.now(UTC).replace(
+                            microsecond=0
+                        ) + timedelta(seconds=1)
+                        await db.commit()
+                except Exception:
+                    await db.rollback()
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Your session was invalidated for security because a rotated token was reused. Please sign in again.",
+            )
 
     user_id_str = payload.get("sub")
     if not user_id_str:
@@ -417,16 +449,9 @@ async def refresh_user_tokens(db: AsyncSession, refresh_token: str) -> TokenResp
             detail="Your session has been invalidated because your security settings changed. Please sign in again.",
         )
 
-    if jti:
-        exp_ts = payload.get("exp")
-        remaining = (
-            max(int(exp_ts - datetime.now(UTC).timestamp()), 60)
-            if exp_ts
-            else (settings.REFRESH_TOKEN_EXPIRE_DAYS * 86400)
-        )
-        await revoke_access_token(jti, expires_in_seconds=remaining)
-
-    return await create_tokens_for_user(user)
+    remember_me = bool(payload.get("rem", False))
+    tokens = await create_tokens_for_user(user, remember_me=remember_me)
+    return tokens, remember_me
 
 
 async def register_school_with_admin(

@@ -1,7 +1,7 @@
 import logging
 import os
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, Literal
 
 import jwt
 from fastapi import Request
@@ -35,8 +35,9 @@ else:
         argon2__parallelism=1,
     )
 
-# In-memory revocation cache for testing or when Redis is offline
+# In-memory revocation/rotation caches for testing or when Redis is offline
 _in_memory_revoked_tokens: set[str] = set()
+_in_memory_rotated_tokens: set[str] = set()
 
 
 def hash_password(password: str) -> str:
@@ -90,13 +91,14 @@ def create_refresh_token(
     subject: str,
     school_id: Any | None = None,
     expires_delta: timedelta | None = None,
+    extra_claims: dict[str, Any] | None = None,
 ) -> str:
     """
     Creates a long-lived refresh token for token rotation.
     """
     now = datetime.now(UTC)
     expire = now + (expires_delta or timedelta(days=settings.REFRESH_TOKEN_EXPIRE_DAYS))
-    to_encode = {
+    to_encode: dict[str, Any] = {
         "sub": str(subject),
         "school_id": str(school_id) if school_id else None,
         "type": "refresh",
@@ -104,6 +106,8 @@ def create_refresh_token(
         "iat": now,
         "exp": expire,
     }
+    if extra_claims:
+        to_encode.update(extra_claims)
     return jwt.encode(to_encode, settings.SECRET_KEY, algorithm=settings.ALGORITHM)
 
 
@@ -145,6 +149,47 @@ async def is_token_revoked(jti: str) -> bool:
     except Exception:
         logger.debug("Redis unavailable while checking token revocation", exc_info=True)
         return False
+
+
+async def consume_refresh_token(
+    jti: str, expires_in_seconds: int = 86400
+) -> Literal["ok", "rotated", "revoked"]:
+    """
+    Atomically consumes a refresh token jti for rotation.
+    Distinguishes explicit logout ('revoked') from already-rotated replay ('rotated').
+    """
+    if jti in _in_memory_revoked_tokens:
+        return "revoked"
+    if jti in _in_memory_rotated_tokens:
+        return "rotated"
+    if is_testing:
+        _in_memory_rotated_tokens.add(jti)
+        return "ok"
+    try:
+        client = get_redis()
+        if await client.exists(f"token:revoked:{jti}"):
+            _in_memory_revoked_tokens.add(jti)
+            return "revoked"
+        claimed = await client.set(
+            f"token:rotated:{jti}",
+            "1",
+            ex=max(1, expires_in_seconds),
+            nx=True,
+        )
+        if not claimed:
+            _in_memory_rotated_tokens.add(jti)
+            return "rotated"
+        _in_memory_rotated_tokens.add(jti)
+        return "ok"
+    except Exception:
+        logger.warning(
+            "Redis unavailable while consuming refresh token; using in-memory fallback",
+            exc_info=True,
+        )
+        if jti in _in_memory_rotated_tokens:
+            return "rotated"
+        _in_memory_rotated_tokens.add(jti)
+        return "ok"
 
 
 def get_client_ip(request: Request) -> str | None:
