@@ -2730,7 +2730,27 @@ async def _build_entry_views(
     if class_group_id is not None:
         bell_schedule_filter_active = True
         cg = cgs.get(class_group_id)
+        if cg is None:
+            cg = (
+                await db.execute(
+                    select(ClassGroup).where(
+                        ClassGroup.school_id == school_id,
+                        ClassGroup.id == class_group_id,
+                        ClassGroup.deleted_at.is_(None),
+                    )
+                )
+            ).scalar_one_or_none()
         lvl = levels.get(cg.academic_level_id) if cg else None
+        if lvl is None and cg is not None:
+            lvl = (
+                await db.execute(
+                    select(AcademicLevel).where(
+                        AcademicLevel.school_id == school_id,
+                        AcademicLevel.id == cg.academic_level_id,
+                        AcademicLevel.deleted_at.is_(None),
+                    )
+                )
+            ).scalar_one_or_none()
         if lvl is not None:
             bell_schedules = (
                 (
