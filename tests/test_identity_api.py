@@ -351,3 +351,87 @@ async def test_school_metadata_and_email_verification_flow(monkeypatch):
             json={"email": email, "password": password},
         )
         assert login.status_code == 200, login.text
+
+
+@pytest.mark.asyncio
+async def test_remember_me_cookie_refresh_and_reuse_detection():
+    from app.core.security import decode_token
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        unique_id = uuid.uuid4().hex[:6]
+        email = f"session.guard.{unique_id}@olivet-test.edu.ng"
+        password = "SessionStrongPassword123!"
+
+        res_school = await client.post(
+            "/api/v1/identity/schools",
+            json={
+                "name": f"Session Guard Academy {unique_id}",
+                "slug": f"session-guard-{unique_id}",
+                "official_code": f"SGA-{unique_id.upper()}",
+                "school_type": "SECONDARY",
+                "state": "Oyo",
+                "city": "Oyo",
+                "address": "10 Session Way, Oyo",
+                "country_code": "NG",
+                "admin_email": email,
+                "admin_first_name": "Tunde",
+                "admin_last_name": "Adeleke",
+                "admin_password": password,
+            },
+        )
+        assert res_school.status_code == 201, res_school.text
+
+        # 1. remember_me=False -> session cookie (no Max-Age) and ~12h refresh JWT
+        res_session = await client.post(
+            "/api/v1/identity/login",
+            json={"email": email, "password": password, "remember_me": False},
+        )
+        assert res_session.status_code == 200
+        set_cookie_session = res_session.headers.get("set-cookie", "")
+        assert "refresh_token=" in set_cookie_session
+        assert "httponly" in set_cookie_session.lower()
+        assert "max-age=" not in set_cookie_session.lower()
+        r_session_payload = decode_token(res_session.json()["data"]["refresh_token"])
+        assert r_session_payload.get("rem") is False
+        assert r_session_payload["exp"] - r_session_payload["iat"] <= 12 * 3600 + 5
+
+        # 2. remember_me=True -> persistent cookie (Max-Age=604800) and ~7d refresh JWT
+        res_persist = await client.post(
+            "/api/v1/identity/login",
+            json={"email": email, "password": password, "remember_me": True},
+        )
+        assert res_persist.status_code == 200
+        set_cookie_persist = res_persist.headers.get("set-cookie", "")
+        assert "max-age=604800" in set_cookie_persist.lower()
+        r1 = res_persist.json()["data"]["refresh_token"]
+        r1_payload = decode_token(r1)
+        assert r1_payload.get("rem") is True
+        assert r1_payload["exp"] - r1_payload["iat"] >= 6 * 86400
+
+        # 3. Missing both body and cookie on /refresh -> 401
+        client_no_cookies = AsyncClient(transport=transport, base_url="http://test")
+        async with client_no_cookies:
+            res_missing = await client_no_cookies.post("/api/v1/identity/refresh", json={})
+            assert res_missing.status_code == 401
+
+        # 4. Cookie-only /refresh rotates R1 -> R2 and preserves persistent Max-Age
+        res_cookie_refresh = await client.post("/api/v1/identity/refresh", json={})
+        assert res_cookie_refresh.status_code == 200, res_cookie_refresh.text
+        assert "max-age=604800" in res_cookie_refresh.headers.get("set-cookie", "").lower()
+        r2 = res_cookie_refresh.json()["data"]["refresh_token"]
+        a2 = res_cookie_refresh.json()["data"]["access_token"]
+        assert r2 != r1
+
+        # 5. Replaying R1 after rotation triggers reuse detection -> 401 and invalidates R2 + A2
+        res_replay = await client.post("/api/v1/identity/refresh", json={"refresh_token": r1})
+        assert res_replay.status_code == 401
+
+        res_r2_after_reuse = await client.post("/api/v1/identity/refresh", json={"refresh_token": r2})
+        assert res_r2_after_reuse.status_code == 401
+
+        res_me_after_reuse = await client.get(
+            "/api/v1/identity/me",
+            headers={"Authorization": f"Bearer {a2}"},
+        )
+        assert res_me_after_reuse.status_code == 401
