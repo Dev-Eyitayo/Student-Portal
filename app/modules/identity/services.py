@@ -343,9 +343,7 @@ async def create_tokens_for_user(user: User, remember_me: bool = False) -> Token
         extra_claims=extra_claims,
     )
     refresh_delta = (
-        timedelta(days=settings.REFRESH_TOKEN_EXPIRE_DAYS)
-        if remember_me
-        else timedelta(hours=12)
+        timedelta(days=settings.REFRESH_TOKEN_EXPIRE_DAYS) if remember_me else timedelta(hours=12)
     )
     refresh_token = create_refresh_token(
         subject=str(user.id),

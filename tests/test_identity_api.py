@@ -427,7 +427,9 @@ async def test_remember_me_cookie_refresh_and_reuse_detection():
         res_replay = await client.post("/api/v1/identity/refresh", json={"refresh_token": r1})
         assert res_replay.status_code == 401
 
-        res_r2_after_reuse = await client.post("/api/v1/identity/refresh", json={"refresh_token": r2})
+        res_r2_after_reuse = await client.post(
+            "/api/v1/identity/refresh", json={"refresh_token": r2}
+        )
         assert res_r2_after_reuse.status_code == 401
 
         res_me_after_reuse = await client.get(
