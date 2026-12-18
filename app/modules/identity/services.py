@@ -29,6 +29,7 @@ from app.core.security import (
     decode_token,
     get_ip_subnet,
     hash_password,
+    is_testing,
     verify_password,
 )
 from app.core.storage import storage_service
@@ -307,7 +308,7 @@ async def _enforce_login_rate_limit(client_ip: str | None, email: str) -> None:
     except Exception:
         pass
 
-    if client_ip:
+    if client_ip and not (is_testing and client_ip in {"127.0.0.1", "::1", "0.0.0.0"}):
         try:
             ip_count = await redis.incr(f"rl:login:ip:{client_ip}")
             if ip_count == 1:
@@ -361,7 +362,7 @@ async def _clear_login_failures(email: str) -> None:
 
 
 async def _enforce_school_register_rate_limit(client_ip: str | None) -> None:
-    if not client_ip:
+    if not client_ip or (is_testing and client_ip in {"127.0.0.1", "::1", "0.0.0.0"}):
         return
     try:
         redis = get_redis()
@@ -2859,7 +2860,7 @@ async def _enforce_email_rate_limit(
     except Exception:
         return
 
-    if client_ip:
+    if client_ip and not (is_testing and client_ip in {"127.0.0.1", "::1", "0.0.0.0"}):
         ip_key = f"rl:{prefix}:ip:{client_ip}"
         try:
             count = await redis.incr(ip_key)
