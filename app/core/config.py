@@ -84,13 +84,14 @@ class Settings(BaseSettings):
     REDIS_HEALTH_CHECK_INTERVAL_SECONDS: int = 30
     REDIS_MAX_CONNECTIONS: int = 20
 
-    # CORS
+    # CORS & Trusted Proxies
     CORS_ORIGINS: list[str] = [
         "http://localhost:3000",
         "http://localhost:5173",
         "http://127.0.0.1:5173",
         "http://localhost:8000",
     ]
+    TRUSTED_PROXY_IPS: list[str] = ["127.0.0.1", "::1"]
 
     # Asset storage
     STORAGE_PROVIDER: str = "local"

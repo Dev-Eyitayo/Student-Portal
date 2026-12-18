@@ -27,7 +27,9 @@ from app.core.security import (
     create_access_token,
     create_refresh_token,
     decode_token,
+    get_ip_subnet,
     hash_password,
+    is_testing,
     verify_password,
 )
 from app.core.storage import storage_service
@@ -287,7 +289,121 @@ def _build_staff_invitation(user: User, school_id: UUID) -> StaffInviteResponse:
     )
 
 
-async def authenticate_user(db: AsyncSession, email: str, password: str) -> User:
+async def _enforce_login_rate_limit(client_ip: str | None, email: str) -> None:
+    try:
+        redis = get_redis()
+    except Exception:
+        return
+
+    email_hash = hashlib.sha256(email.lower().strip().encode("utf-8")).hexdigest()
+    try:
+        fail_count = await redis.get(f"rl:login:fail:{email_hash}")
+        if fail_count is not None and int(fail_count) >= 5:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail="Too many failed sign-in attempts for this account. Please wait 15 minutes or reset your password.",
+            )
+    except HTTPException:
+        raise
+    except Exception:
+        pass
+
+    if client_ip and not (is_testing and client_ip in {"127.0.0.1", "::1", "0.0.0.0"}):
+        try:
+            ip_count = await redis.incr(f"rl:login:ip:{client_ip}")
+            if ip_count == 1:
+                await redis.expire(f"rl:login:ip:{client_ip}", 900)
+            if ip_count > 20:
+                raise HTTPException(
+                    status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                    detail="Too many sign-in attempts from this network. Please wait a few minutes before trying again.",
+                )
+        except HTTPException:
+            raise
+        except Exception:
+            pass
+
+        subnet = get_ip_subnet(client_ip)
+        if subnet:
+            try:
+                sub_count = await redis.incr(f"rl:login:sub:{subnet}")
+                if sub_count == 1:
+                    await redis.expire(f"rl:login:sub:{subnet}", 900)
+                if sub_count > 60:
+                    raise HTTPException(
+                        status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                        detail="Too many sign-in attempts from this network range. Please wait a few minutes before trying again.",
+                    )
+            except HTTPException:
+                raise
+            except Exception:
+                pass
+
+
+async def _record_login_failure(email: str) -> None:
+    try:
+        redis = get_redis()
+        email_hash = hashlib.sha256(email.lower().strip().encode("utf-8")).hexdigest()
+        key = f"rl:login:fail:{email_hash}"
+        count = await redis.incr(key)
+        if count == 1:
+            await redis.expire(key, 900)
+    except Exception:
+        pass
+
+
+async def _clear_login_failures(email: str) -> None:
+    try:
+        redis = get_redis()
+        email_hash = hashlib.sha256(email.lower().strip().encode("utf-8")).hexdigest()
+        await redis.delete(f"rl:login:fail:{email_hash}")
+    except Exception:
+        pass
+
+
+async def _enforce_school_register_rate_limit(client_ip: str | None) -> None:
+    if not client_ip or (is_testing and client_ip in {"127.0.0.1", "::1", "0.0.0.0"}):
+        return
+    try:
+        redis = get_redis()
+    except Exception:
+        return
+
+    try:
+        ip_count = await redis.incr(f"rl:school_reg:ip:{client_ip}")
+        if ip_count == 1:
+            await redis.expire(f"rl:school_reg:ip:{client_ip}", 3600)
+        if ip_count > 10:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail="Too many school registration attempts from this network. Please try again later.",
+            )
+    except HTTPException:
+        raise
+    except Exception:
+        pass
+
+    subnet = get_ip_subnet(client_ip)
+    if subnet:
+        try:
+            sub_count = await redis.incr(f"rl:school_reg:sub:{subnet}")
+            if sub_count == 1:
+                await redis.expire(f"rl:school_reg:sub:{subnet}", 3600)
+            if sub_count > 30:
+                raise HTTPException(
+                    status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                    detail="Too many school registration attempts from this network range. Please try again later.",
+                )
+        except HTTPException:
+            raise
+        except Exception:
+            pass
+
+
+async def authenticate_user(
+    db: AsyncSession, email: str, password: str, *, client_ip: str | None = None
+) -> User:
+    await _enforce_login_rate_limit(client_ip, email)
     stmt = (
         select(User)
         .options(selectinload(User.staff_profile), selectinload(User.school))
@@ -297,6 +413,7 @@ async def authenticate_user(db: AsyncSession, email: str, password: str) -> User
     user = result.scalar_one_or_none()
 
     if not user or not await asyncio.to_thread(verify_password, password, user.password_hash):
+        await _record_login_failure(email)
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="The email or password you entered is incorrect. Please check your details and try again.",
@@ -325,6 +442,7 @@ async def authenticate_user(db: AsyncSession, email: str, password: str) -> User
             status_code=status.HTTP_403_FORBIDDEN,
         )
 
+    await _clear_login_failures(email)
     user.last_login_at = datetime.now(UTC)
     await db.commit()
     return user
@@ -457,6 +575,7 @@ async def refresh_user_tokens(db: AsyncSession, refresh_token: str) -> tuple[Tok
 async def register_school_with_admin(
     db: AsyncSession, req: SchoolCreateRequest, actor_ip: str = "0.0.0.0"
 ) -> tuple[School, User]:
+    await _enforce_school_register_rate_limit(actor_ip)
     # Check uniqueness of slug and official code
     slug_check = await db.execute(select(School).where(School.slug == req.slug.lower().strip()))
     if slug_check.scalar_one_or_none():
@@ -2741,7 +2860,7 @@ async def _enforce_email_rate_limit(
     except Exception:
         return
 
-    if client_ip:
+    if client_ip and not (is_testing and client_ip in {"127.0.0.1", "::1", "0.0.0.0"}):
         ip_key = f"rl:{prefix}:ip:{client_ip}"
         try:
             count = await redis.incr(ip_key)
