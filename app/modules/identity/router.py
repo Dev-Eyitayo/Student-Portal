@@ -334,6 +334,7 @@ async def update_configuration(
 @router.post("/login", response_model=SuccessResponse[TokenResponse])
 async def login(
     req: LoginRequest,
+    request: Request,
     response: Response,
     db: AsyncSession = Depends(get_db),
 ):
@@ -342,7 +343,9 @@ async def login(
     Access tokens contain a unique UUIDv7 jti for instant revocation.
     The refresh token is also stored in an HTTP-only cookie.
     """
-    user = await services.authenticate_user(db, req.email, req.password)
+    user = await services.authenticate_user(
+        db, req.email, req.password, client_ip=_client_ip(request)
+    )
     tokens = await services.create_tokens_for_user(user, remember_me=req.remember_me)
     _set_refresh_cookie(response, tokens.refresh_token, remember_me=req.remember_me)
     return SuccessResponse[TokenResponse](data=tokens)

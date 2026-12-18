@@ -1,3 +1,4 @@
+import ipaddress
 import logging
 import os
 from datetime import UTC, datetime, timedelta
@@ -196,17 +197,37 @@ def get_client_ip(request: Request) -> str | None:
     """
     Resolves the originating client IP for rate-limiting and audit logging.
 
-    Prefers the leftmost (client-nearest) entry of `X-Forwarded-For` when present,
-    since production deploys this app behind a reverse proxy (e.g. nginx on the
-    same VPS) that always sets this header and strips any client-supplied value —
-    without this, `request.client.host` would resolve to the proxy's own IP for
-    every request, collapsing every distinct user into one shared rate-limit bucket.
-    Falls back to the direct TCP peer address when the header is absent (e.g. local
-    dev without a proxy in front).
+    Only trusts `X-Forwarded-For` / `X-Real-IP` when the direct TCP peer is in
+    `settings.TRUSTED_PROXY_IPS`, and walks `X-Forwarded-For` from right to left
+    so a client-supplied spoofed header prepended to the left cannot bypass
+    rate limits.
     """
-    forwarded_for = request.headers.get("x-forwarded-for")
-    if forwarded_for:
-        first_ip = forwarded_for.split(",")[0].strip()
-        if first_ip:
-            return first_ip
-    return request.client.host if request.client else None
+    peer_ip = request.client.host if request.client else None
+    trusted = set(settings.TRUSTED_PROXY_IPS)
+
+    if peer_ip and peer_ip in trusted:
+        forwarded_for = request.headers.get("x-forwarded-for")
+        if forwarded_for:
+            hops = [h.strip() for h in forwarded_for.split(",") if h.strip()]
+            for hop in reversed(hops):
+                if hop not in trusted:
+                    return hop
+            if hops:
+                return hops[0]
+        real_ip = request.headers.get("x-real-ip")
+        if real_ip and real_ip.strip():
+            return real_ip.strip()
+
+    return peer_ip
+
+
+def get_ip_subnet(client_ip: str | None) -> str | None:
+    """Returns a /24 (IPv4) or /48 (IPv6) subnet key for distributed-abuse defense."""
+    if not client_ip:
+        return None
+    try:
+        addr = ipaddress.ip_address(client_ip)
+        prefix = 24 if addr.version == 4 else 48
+        return str(ipaddress.ip_network(f"{addr}/{prefix}", strict=False))
+    except ValueError:
+        return None
