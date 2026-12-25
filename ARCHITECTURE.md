@@ -1298,7 +1298,11 @@ This catalog is authoritative. `BACKEND_DEV_PLAN.md`, module routers, tests, and
 | **Assessments** | `POST` | `/api/v1/assessments/unlock` | Unlock scores with a mandatory reason | `ACADEMIC_OFFICER`, `SCHOOL_ADMIN` |
 | **Computation** | `POST` | `/api/v1/computation/calculate-term` | Calculate grades, totals, and positions | `ACADEMIC_OFFICER`, `SCHOOL_ADMIN` |
 | **Computation** | `GET` | `/api/v1/computation/broadsheet/{class_group_id}` | Term broadsheet for a class group | `ACADEMIC_OFFICER`, `SCHOOL_ADMIN`, `TEACHER` (Form Master) |
+| **Computation** | `GET` | `/api/v1/computation/e-report-cards/export` | **(LIVE)** Export Senior Secondary e-Report Card `.xlsm` workbook for `PUBLIC` secondary/combined schools | `ACADEMIC_OFFICER`, `SCHOOL_ADMIN` (`reports:publish` or `scores:approve`) |
 | **Publication** | `POST` | `/api/v1/publication/publish-term` | Seal result snapshots and authorize distribution | `SCHOOL_ADMIN` (Principal) |
+| **Publication** | `GET` | `/api/v1/publication/comment-presets` | **(LIVE)** Categorized Tutor & Principal preset comment bank for `PUBLIC` secondary schools | `TEACHER` (Form Master), `ACADEMIC_OFFICER`, `SCHOOL_ADMIN` |
+| **Publication** | `GET`, `POST` | `/api/v1/publication/behavioral-ratings`, `/behavioral-ratings/bulk` | **(LIVE)** Read or bulk-save Affective/Psychomotor ratings and draft/term remarks for `PUBLIC` secondary schools | `TEACHER` (Form Master), `ACADEMIC_OFFICER`, `SCHOOL_ADMIN` |
+| **Publication** | `POST` | `/api/v1/publication/behavioral-ratings/auto-fill-comments` | **(LIVE)** Deterministically auto-assign band-based Tutor/Principal comments across a class arm | `TEACHER` (Form Master, tutor only), `ACADEMIC_OFFICER`, `SCHOOL_ADMIN` (`reports:publish` for principal/both) |
 | **Results** | `GET` | `/api/v1/results/verify/{token}` | Public token verification and report-card payload | `ANONYMOUS` (token + DOB/admission PIN) |
 | **Results** | `GET` | `/api/v1/results/verify-qr` | QR payload verification | `ANONYMOUS` |
 | **Audit** | `GET` | `/api/v1/audit/logs` | Query tenant audit logs | `SCHOOL_ADMIN` (with `audit:view`) |

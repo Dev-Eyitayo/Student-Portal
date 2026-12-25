@@ -86,10 +86,16 @@ def _audit_context(request: Request, current_user: User) -> AuditContext:
     dependencies=student_permissions,
 )
 async def get_students_summary(
+    class_group_id: UUID | None = Query(None),
     current_user: User = Depends(get_current_authenticated_user),
     db: AsyncSession = Depends(get_tenant_db),
 ):
-    summary = await services.get_students_summary(db, _school_id(current_user))
+    summary = await services.get_students_summary(
+        db,
+        _school_id(current_user),
+        current_user=current_user,
+        class_group_id=class_group_id,
+    )
     return SuccessResponse[StudentDirectorySummaryResponse](
         data=StudentDirectorySummaryResponse.model_validate(summary)
     )
@@ -123,6 +129,7 @@ async def list_students(
         gender=gender,
         academic_level_id=academic_level_id,
         class_group_id=class_group_id,
+        current_user=current_user,
     )
     return SuccessResponse[Page[StudentResponse]](
         data=Page[StudentResponse](items=items, meta=meta)

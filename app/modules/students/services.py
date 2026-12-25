@@ -3,7 +3,7 @@ from datetime import UTC, date, datetime
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import Select, func, or_, select
+from sqlalchemy import Select, false, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -23,7 +23,7 @@ from app.modules.audit.services import AuditContext, record_audit_log
 from app.modules.common.models import generate_uuid7
 from app.modules.common.pagination import paginate
 from app.modules.common.schemas import PageMeta
-from app.modules.identity.models import User
+from app.modules.identity.models import Permission, User, UserPermissionGrant
 from app.modules.students.bulk_import import ParsedStudentRow
 from app.modules.students.models import (
     Guardian,
@@ -162,6 +162,7 @@ def _student_query(
     gender: str | None = None,
     academic_level_id: UUID | None = None,
     class_group_id: UUID | None = None,
+    allowed_class_group_ids: set[UUID] | None = None,
 ) -> Select[tuple[Student]]:
     stmt = select(Student).where(Student.school_id == school_id)
     if not include_archived:
@@ -170,7 +171,16 @@ def _student_query(
         stmt = stmt.where(Student.status == status)
     if gender:
         stmt = stmt.where(Student.gender == _normalize_gender(gender))
-    if academic_level_id is not None or class_group_id is not None:
+    if allowed_class_group_ids is not None:
+        if not allowed_class_group_ids:
+            return stmt.where(false())
+        if class_group_id is not None and class_group_id not in allowed_class_group_ids:
+            return stmt.where(false())
+    if (
+        academic_level_id is not None
+        or class_group_id is not None
+        or allowed_class_group_ids is not None
+    ):
         enroll_sub = (
             select(StudentEnrollment.student_id)
             .join(ClassGroup, ClassGroup.id == StudentEnrollment.class_group_id)
@@ -180,6 +190,10 @@ def _student_query(
                 StudentEnrollment.enrollment_status == "ENROLLED",
             )
         )
+        if allowed_class_group_ids is not None:
+            enroll_sub = enroll_sub.where(
+                StudentEnrollment.class_group_id.in_(allowed_class_group_ids)
+            )
         if class_group_id is not None:
             enroll_sub = enroll_sub.where(StudentEnrollment.class_group_id == class_group_id)
         if academic_level_id is not None:
@@ -315,6 +329,72 @@ async def _attach_current_class(db: AsyncSession, school_id: UUID, items: list[S
         s.current_class_name = match[1] if match else None
 
 
+async def _resolve_allowed_class_group_ids(
+    db: AsyncSession,
+    school_id: UUID,
+    current_user: User | None,
+) -> set[UUID] | None:
+    """Return allowed ClassGroup IDs when user is scoped, or None for school-wide access."""
+    if current_user is None:
+        return None
+    scope = await get_permission_scope(db, current_user, "students:register")
+
+    assigned_cg_ids: set[UUID] = set(
+        (
+            await db.execute(
+                select(ClassGroup.id).where(
+                    ClassGroup.school_id == school_id,
+                    ClassGroup.class_teacher_id == current_user.id,
+                    ClassGroup.deleted_at.is_(None),
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+
+    if not scope.unscoped:
+        scope_cond = build_scope_filter(
+            scope,
+            department_column=ClassGroup.department_id,
+            academic_level_column=ClassGroup.academic_level_id,
+            class_group_column=ClassGroup.id,
+        )
+        scoped_cg_ids = set(
+            (
+                await db.execute(
+                    select(ClassGroup.id).where(
+                        ClassGroup.school_id == school_id,
+                        ClassGroup.deleted_at.is_(None),
+                        scope_cond,
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        return scoped_cg_ids | assigned_cg_ids
+
+    if current_user.role == "TEACHER" and assigned_cg_ids:
+        has_explicit_school_wide = (
+            await db.execute(
+                select(UserPermissionGrant.id)
+                .join(Permission, Permission.id == UserPermissionGrant.permission_id)
+                .where(
+                    UserPermissionGrant.user_id == current_user.id,
+                    UserPermissionGrant.school_id == school_id,
+                    UserPermissionGrant.deleted_at.is_(None),
+                    UserPermissionGrant.scope_type == "SCHOOL_WIDE",
+                    Permission.code == "students:register",
+                )
+            )
+        ).scalar_one_or_none()
+        if not has_explicit_school_wide:
+            return assigned_cg_ids
+
+    return None
+
+
 async def list_students(
     db: AsyncSession,
     school_id: UUID,
@@ -327,8 +407,10 @@ async def list_students(
     gender: str | None = None,
     academic_level_id: UUID | None = None,
     class_group_id: UUID | None = None,
+    current_user: User | None = None,
 ) -> tuple[list[Student], PageMeta]:
     normalized_status = status.strip().upper() if status else None
+    allowed_cg_ids = await _resolve_allowed_class_group_ids(db, school_id, current_user)
     stmt = _student_query(
         school_id,
         include_archived=include_archived,
@@ -337,14 +419,81 @@ async def list_students(
         gender=gender,
         academic_level_id=academic_level_id,
         class_group_id=class_group_id,
+        allowed_class_group_ids=allowed_cg_ids,
     )
     items, meta = await paginate(db, stmt, page=page, page_size=page_size)
     await _attach_current_class(db, school_id, items)
     return items, meta
 
 
-async def get_students_summary(db: AsyncSession, school_id: UUID) -> dict[str, int]:
+async def get_students_summary(
+    db: AsyncSession,
+    school_id: UUID,
+    *,
+    current_user: User | None = None,
+    class_group_id: UUID | None = None,
+) -> dict[str, int]:
     from sqlalchemy import case
+
+    allowed_cg_ids = await _resolve_allowed_class_group_ids(db, school_id, current_user)
+    target_cg_ids: set[UUID] | None = allowed_cg_ids
+    if class_group_id is not None:
+        if allowed_cg_ids is not None and class_group_id not in allowed_cg_ids:
+            return {
+                "total": 0,
+                "enrolled_current_session": 0,
+                "unenrolled": 0,
+                "withdrawn_or_graduated": 0,
+            }
+        target_cg_ids = {class_group_id}
+
+    if target_cg_ids is not None:
+        if not target_cg_ids:
+            return {
+                "total": 0,
+                "enrolled_current_session": 0,
+                "unenrolled": 0,
+                "withdrawn_or_graduated": 0,
+            }
+        enrolled_current = int(
+            (
+                await db.execute(
+                    select(func.count(func.distinct(StudentEnrollment.student_id)))
+                    .join(Student, Student.id == StudentEnrollment.student_id)
+                    .where(
+                        StudentEnrollment.school_id == school_id,
+                        StudentEnrollment.class_group_id.in_(target_cg_ids),
+                        StudentEnrollment.enrollment_status == "ENROLLED",
+                        StudentEnrollment.deleted_at.is_(None),
+                        Student.deleted_at.is_(None),
+                        Student.status.in_(("ACTIVE", "ADMITTED")),
+                    )
+                )
+            ).scalar_one()
+            or 0
+        )
+        withdrawn_or_graduated = int(
+            (
+                await db.execute(
+                    select(func.count(func.distinct(StudentEnrollment.student_id)))
+                    .join(Student, Student.id == StudentEnrollment.student_id)
+                    .where(
+                        StudentEnrollment.school_id == school_id,
+                        StudentEnrollment.class_group_id.in_(target_cg_ids),
+                        StudentEnrollment.deleted_at.is_(None),
+                        Student.deleted_at.is_(None),
+                        Student.status.in_(("WITHDRAWN", "GRADUATED", "TRANSFERRED")),
+                    )
+                )
+            ).scalar_one()
+            or 0
+        )
+        return {
+            "total": enrolled_current + withdrawn_or_graduated,
+            "enrolled_current_session": enrolled_current,
+            "unenrolled": 0,
+            "withdrawn_or_graduated": withdrawn_or_graduated,
+        }
 
     summary_row = (
         await db.execute(
