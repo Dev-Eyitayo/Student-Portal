@@ -54,11 +54,18 @@ async def _create_school_and_login(
     return school_id, {"Authorization": f"Bearer {token}"}
 
 
-async def _setup_sss_arm(client: AsyncClient, headers: dict[str, str], suffix: str) -> dict[str, str]:
+async def _setup_sss_arm(
+    client: AsyncClient, headers: dict[str, str], suffix: str
+) -> dict[str, str]:
     sess_r = await client.post(
         "/api/v1/structure/sessions",
         headers=headers,
-        json={"name": f"2026/2027-{suffix}", "start_date": "2026-09-01", "end_date": "2027-07-31", "is_current": True},
+        json={
+            "name": f"2026/2027-{suffix}",
+            "start_date": "2026-09-01",
+            "end_date": "2027-07-31",
+            "is_current": True,
+        },
     )
     assert sess_r.status_code == 201, sess_r.text
     session_id = sess_r.json()["data"]["id"]
@@ -66,7 +73,13 @@ async def _setup_sss_arm(client: AsyncClient, headers: dict[str, str], suffix: s
     term_r = await client.post(
         f"/api/v1/structure/sessions/{session_id}/terms",
         headers=headers,
-        json={"name": "First Term", "term_order": 1, "start_date": "2026-09-01", "end_date": "2026-12-15", "is_current": True},
+        json={
+            "name": "First Term",
+            "term_order": 1,
+            "start_date": "2026-09-01",
+            "end_date": "2026-12-15",
+            "is_current": True,
+        },
     )
     assert term_r.status_code == 201, term_r.text
     term_id = term_r.json()["data"]["id"]

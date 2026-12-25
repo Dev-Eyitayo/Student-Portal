@@ -850,9 +850,7 @@ def _apply_report_card_filters(
 
     dec = promotion_decision.strip().upper() if promotion_decision else None
     if dec:
-        stmt = stmt.where(
-            func.upper(func.coalesce(TermReportCard.promotion_decision, "")) == dec
-        )
+        stmt = stmt.where(func.upper(func.coalesce(TermReportCard.promotion_decision, "")) == dec)
     if hold_status == "withheld":
         stmt = stmt.where(TermReportCard.is_withheld.is_(True))
     elif hold_status == "cleared":
@@ -889,14 +887,10 @@ def _apply_report_card_filters(
             or_(
                 Student.first_name.ilike(pattern, escape="\\"),
                 Student.last_name.ilike(pattern, escape="\\"),
-                func.concat(Student.first_name, " ", Student.last_name).ilike(
-                    pattern, escape="\\"
-                ),
+                func.concat(Student.first_name, " ", Student.last_name).ilike(pattern, escape="\\"),
                 Student.admission_number.ilike(pattern, escape="\\"),
                 ClassGroup.display_name.ilike(pattern, escape="\\"),
-                func.coalesce(TermReportCard.withheld_reason, "").ilike(
-                    pattern, escape="\\"
-                ),
+                func.coalesce(TermReportCard.withheld_reason, "").ilike(pattern, escape="\\"),
             )
         )
     return stmt
@@ -1270,16 +1264,13 @@ async def bulk_update_report_card_holds(
         if not has_school_wide_publish:
             accessible_groups: list[ClassGroup] = []
             for cg in groups:
-                if (
-                    cg.class_teacher_id == current_user.id
-                    or await user_has_permission(
-                        db,
-                        current_user,
-                        "reports:publish",
-                        department_id=cg.department_id,
-                        academic_level_id=cg.academic_level_id,
-                        class_group_id=cg.id,
-                    )
+                if cg.class_teacher_id == current_user.id or await user_has_permission(
+                    db,
+                    current_user,
+                    "reports:publish",
+                    department_id=cg.department_id,
+                    academic_level_id=cg.academic_level_id,
+                    class_group_id=cg.id,
                 ):
                     accessible_groups.append(cg)
             if not accessible_groups:
@@ -1350,8 +1341,8 @@ async def bulk_update_report_card_holds(
             .all()
         )
         for cg in (
-            await db.execute(select(ClassGroup).where(ClassGroup.id.in_(cg_ids)))
-        ).scalars().all():
+            (await db.execute(select(ClassGroup).where(ClassGroup.id.in_(cg_ids)))).scalars().all()
+        ):
             if cg.class_teacher_id != current_user.id and not await user_has_permission(
                 db,
                 current_user,

@@ -262,9 +262,9 @@ class BehavioralRatingsBulkRequest(BaseModel):
     academic_term_id: UUID
     items: list[BehavioralRatingItemIn] = Field(default_factory=list, max_length=500)
     apply_to_filter: bool = False
-    filter_mode: Literal[
-        "all", "missing_tutor", "missing_principal", "unrated", "high", "low"
-    ] = "all"
+    filter_mode: Literal["all", "missing_tutor", "missing_principal", "unrated", "high", "low"] = (
+        "all"
+    )
     search: str | None = Field(None, max_length=120)
     teacher_comment: str | None = Field(None, max_length=1000)
     principal_comment: str | None = Field(None, max_length=1000)

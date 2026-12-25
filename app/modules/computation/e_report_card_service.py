@@ -110,9 +110,7 @@ async def export_e_report_card(
     next_term_begins: date | None = None,
     current_user: User,
 ) -> tuple[bytes, str, str]:
-    school = (
-        await db.execute(select(School).where(School.id == school_id))
-    ).scalar_one_or_none()
+    school = (await db.execute(select(School).where(School.id == school_id))).scalar_one_or_none()
     if not school:
         raise ResourceNotFoundException("school", school_id)
     if school.school_sector != "PUBLIC" or school.school_type not in ("SECONDARY", "COMBINED"):
@@ -279,16 +277,20 @@ async def _export_single_arm_xlsm(
         raise InsufficientPermissionException("reports:publish")
 
     session_terms = (
-        await db.execute(
-            select(AcademicTerm)
-            .where(
-                AcademicTerm.school_id == school_id,
-                AcademicTerm.academic_session_id == session.id,
-                AcademicTerm.deleted_at.is_(None),
+        (
+            await db.execute(
+                select(AcademicTerm)
+                .where(
+                    AcademicTerm.school_id == school_id,
+                    AcademicTerm.academic_session_id == session.id,
+                    AcademicTerm.deleted_at.is_(None),
+                )
+                .order_by(AcademicTerm.term_order)
             )
-            .order_by(AcademicTerm.term_order)
         )
-    ).scalars().all()
+        .scalars()
+        .all()
+    )
 
     terms_up_to_target = [t for t in session_terms if t.term_order <= target_term.term_order]
     target_term_ids = [t.id for t in terms_up_to_target]
@@ -371,39 +373,51 @@ async def _export_single_arm_xlsm(
 
     if all_enrollment_ids:
         for card in (
-            await db.execute(
-                select(TermReportCard).where(
-                    TermReportCard.school_id == school_id,
-                    TermReportCard.academic_term_id.in_(target_term_ids),
-                    TermReportCard.student_enrollment_id.in_(all_enrollment_ids),
-                    TermReportCard.deleted_at.is_(None),
+            (
+                await db.execute(
+                    select(TermReportCard).where(
+                        TermReportCard.school_id == school_id,
+                        TermReportCard.academic_term_id.in_(target_term_ids),
+                        TermReportCard.student_enrollment_id.in_(all_enrollment_ids),
+                        TermReportCard.deleted_at.is_(None),
+                    )
                 )
             )
-        ).scalars().all():
+            .scalars()
+            .all()
+        ):
             cards_by_term_enr[(card.academic_term_id, card.student_enrollment_id)] = card
 
         for att in (
-            await db.execute(
-                select(AttendanceSummary).where(
-                    AttendanceSummary.school_id == school_id,
-                    AttendanceSummary.academic_term_id.in_(target_term_ids),
-                    AttendanceSummary.student_enrollment_id.in_(all_enrollment_ids),
-                    AttendanceSummary.deleted_at.is_(None),
+            (
+                await db.execute(
+                    select(AttendanceSummary).where(
+                        AttendanceSummary.school_id == school_id,
+                        AttendanceSummary.academic_term_id.in_(target_term_ids),
+                        AttendanceSummary.student_enrollment_id.in_(all_enrollment_ids),
+                        AttendanceSummary.deleted_at.is_(None),
+                    )
                 )
             )
-        ).scalars().all():
+            .scalars()
+            .all()
+        ):
             attendance_by_term_enr[(att.academic_term_id, att.student_enrollment_id)] = att
 
         for beh in (
-            await db.execute(
-                select(StudentTermBehavioralRating).where(
-                    StudentTermBehavioralRating.school_id == school_id,
-                    StudentTermBehavioralRating.academic_term_id.in_(target_term_ids),
-                    StudentTermBehavioralRating.student_enrollment_id.in_(all_enrollment_ids),
-                    StudentTermBehavioralRating.deleted_at.is_(None),
+            (
+                await db.execute(
+                    select(StudentTermBehavioralRating).where(
+                        StudentTermBehavioralRating.school_id == school_id,
+                        StudentTermBehavioralRating.academic_term_id.in_(target_term_ids),
+                        StudentTermBehavioralRating.student_enrollment_id.in_(all_enrollment_ids),
+                        StudentTermBehavioralRating.deleted_at.is_(None),
+                    )
                 )
             )
-        ).scalars().all():
+            .scalars()
+            .all()
+        ):
             ratings_by_term_enr[(beh.academic_term_id, beh.student_enrollment_id)] = beh
 
         if cs_ids:
@@ -449,7 +463,16 @@ async def _export_single_arm_xlsm(
                     )
                 )
             ).all()
-            for t_id, e_id, cs_id, obtained, max_sc, weight_pct, assess_type, comp_code in score_rows:
+            for (
+                t_id,
+                e_id,
+                cs_id,
+                obtained,
+                max_sc,
+                weight_pct,
+                assess_type,
+                comp_code,
+            ) in score_rows:
                 if obtained is None or not max_sc or Decimal(max_sc) <= 0:
                     continue
                 bucket = score_acc.setdefault(
@@ -557,12 +580,16 @@ async def _export_single_arm_xlsm(
                     continue
                 ca_obt, ca_max, ex_obt, ex_max = bucket
                 ca_norm = (
-                    (ca_obt / ca_max * Decimal("30")).quantize(Decimal("0.1"), rounding=ROUND_HALF_UP)
+                    (ca_obt / ca_max * Decimal("30")).quantize(
+                        Decimal("0.1"), rounding=ROUND_HALF_UP
+                    )
                     if ca_max > 0
                     else Decimal("0")
                 )
                 ex_norm = (
-                    (ex_obt / ex_max * Decimal("70")).quantize(Decimal("0.1"), rounding=ROUND_HALF_UP)
+                    (ex_obt / ex_max * Decimal("70")).quantize(
+                        Decimal("0.1"), rounding=ROUND_HALF_UP
+                    )
                     if ex_max > 0
                     else Decimal("0")
                 )
@@ -584,7 +611,9 @@ async def _export_single_arm_xlsm(
             term_students.append(
                 EReportCardStudentRow(
                     serial_no=s_no,
-                    full_name=" ".join(p for p in (st.last_name, st.first_name, st.middle_name) if p),
+                    full_name=" ".join(
+                        p for p in (st.last_name, st.first_name, st.middle_name) if p
+                    ),
                     admission_number=st.admission_number,
                     gender=_normalize_gender(st.gender),
                     class_name=cg.display_name,

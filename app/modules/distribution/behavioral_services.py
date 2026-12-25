@@ -76,9 +76,7 @@ async def _validate_public_secondary_context(
     academic_term_id: UUID,
     current_user: User,
 ) -> tuple[School, list[tuple[ClassGroup, AcademicLevel]], AcademicTerm, bool]:
-    school = (
-        await db.execute(select(School).where(School.id == school_id))
-    ).scalar_one_or_none()
+    school = (await db.execute(select(School).where(School.id == school_id))).scalar_one_or_none()
     if not school:
         raise ResourceNotFoundException("school", school_id)
     if school.school_sector != "PUBLIC" or school.school_type not in ("SECONDARY", "COMBINED"):
@@ -121,9 +119,7 @@ async def _validate_public_secondary_context(
             )
         ).scalar_one_or_none()
         if not level or level.category not in ("JUNIOR_SECONDARY", "SENIOR_SECONDARY"):
-            raise ValidationException(
-                "This workspace is only available for Secondary class arms."
-            )
+            raise ValidationException("This workspace is only available for Secondary class arms.")
         if cg.academic_session_id != term.academic_session_id:
             raise ValidationException(
                 "The selected class arm does not belong to the selected academic term's session."
@@ -249,9 +245,7 @@ async def _load_arm_averages(
     for eid in missing_ids:
         pcts = student_subjs.get(eid)
         if pcts:
-            avg = (sum(pcts) / Decimal(len(pcts))).quantize(
-                Decimal("0.01"), rounding=ROUND_HALF_UP
-            )
+            avg = (sum(pcts) / Decimal(len(pcts))).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
             avgs[eid] = avg
         else:
             avgs[eid] = None
@@ -341,9 +335,7 @@ async def _build_student_rows(
             if card and card.principal_comment
             else (rating.principal_comment if rating else None)
         )
-        row_kwargs = {
-            key: getattr(rating, key) if rating else None for key in _ALL_TRAIT_KEYS
-        }
+        row_kwargs = {key: getattr(rating, key) if rating else None for key in _ALL_TRAIT_KEYS}
         cg = cg_map[enrollment.class_group_id]
         rows.append(
             BehavioralRatingStudentRow(
@@ -457,9 +449,7 @@ async def bulk_save_behavioral_ratings(
             raise ConflictException(
                 "Remarks cannot be edited because results for this class arm are already published."
             )
-        matching = _filter_behavioral_rows(
-            all_rows, filter_mode=req.filter_mode, search=req.search
-        )
+        matching = _filter_behavioral_rows(all_rows, filter_mode=req.filter_mode, search=req.search)
         if not matching:
             return BehavioralRatingsBulkResponse(
                 updated_count=0,
@@ -787,7 +777,9 @@ async def auto_fill_comments(
                 changed = True
 
         if req.target in ("principal", "both"):
-            if req.mode == "overwrite" or not (row.principal_comment and row.principal_comment.strip()):
+            if req.mode == "overwrite" or not (
+                row.principal_comment and row.principal_comment.strip()
+            ):
                 level = level_by_cg.get(row.class_group_id)
                 new_pc = pick_principal_comment_for_band(
                     row.avg_percentage,

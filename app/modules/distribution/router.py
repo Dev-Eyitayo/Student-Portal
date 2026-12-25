@@ -89,9 +89,7 @@ async def list_report_cards(
     department_id: UUID | None = Query(None),
     promotion_decision: str | None = Query(None, max_length=32),
     hold_status: Literal["cleared", "withheld"] | None = Query(None),
-    remark_status: Literal["missing_teacher", "missing_principal", "complete"] | None = Query(
-        None
-    ),
+    remark_status: Literal["missing_teacher", "missing_principal", "complete"] | None = Query(None),
     score_band: Literal["distinction", "credit", "pass", "fail"] | None = Query(None),
     withheld_reason: str | None = Query(None, max_length=255),
     search: str | None = Query(None, max_length=120),

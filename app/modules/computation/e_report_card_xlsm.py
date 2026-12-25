@@ -16,9 +16,7 @@ from pathlib import Path
 
 from lxml import etree
 
-TEMPLATE_PATH = (
-    Path(__file__).resolve().parent / "templates" / "sss_e_report_card.xlsm"
-)
+TEMPLATE_PATH = Path(__file__).resolve().parent / "templates" / "sss_e_report_card.xlsm"
 
 MAIN_NS = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
 REL_NS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
@@ -324,9 +322,7 @@ def _patch_db_sheet(
     row2 = row_map.get(2)
     if row2 is not None:
         row2_styles = {
-            _split_ref(c.get("r", "A2"))[1]: c.attrib["s"]
-            for c in row2
-            if "s" in c.attrib
+            _split_ref(c.get("r", "A2"))[1]: c.attrib["s"] for c in row2 if "s" in c.attrib
         }
         step = 6 if term_order == 3 else 3
         for idx in range(MAX_SUBJECTS):
@@ -389,8 +385,14 @@ def _patch_db_sheet(
                 _write_cell_num(row_el, row_num, base_col + 1, None, template_styles)
             aff_start = 120 if term_order == 3 else 66
             psy_start = 130 if term_order == 3 else 76
-            meta_cols = (128, 129, 137, 138, 139, 140) if term_order == 3 else (74, 75, 83, 84, 85, 86)
-            for c_i in (*range(aff_start, aff_start + 8), *range(psy_start, psy_start + 7), *meta_cols):
+            meta_cols = (
+                (128, 129, 137, 138, 139, 140) if term_order == 3 else (74, 75, 83, 84, 85, 86)
+            )
+            for c_i in (
+                *range(aff_start, aff_start + 8),
+                *range(psy_start, psy_start + 7),
+                *meta_cols,
+            ):
                 _write_cell_str(row_el, row_num, c_i, "", template_styles)
             continue
 
@@ -419,11 +421,15 @@ def _patch_db_sheet(
 
         aff_start = 120 if term_order == 3 else 66
         for i, rating in enumerate(st.affective_ratings[:8]):
-            _write_cell_str(row_el, row_num, aff_start + i, _format_affective(rating), template_styles)
+            _write_cell_str(
+                row_el, row_num, aff_start + i, _format_affective(rating), template_styles
+            )
 
         psy_start = 130 if term_order == 3 else 76
         for i, rating in enumerate(st.psychomotor_ratings[:7]):
-            _write_cell_str(row_el, row_num, psy_start + i, _format_psychomotor(rating), template_styles)
+            _write_cell_str(
+                row_el, row_num, psy_start + i, _format_psychomotor(rating), template_styles
+            )
 
         if term_order == 3:
             _write_cell_str(row_el, row_num, 128, term_data.session_name, template_styles)

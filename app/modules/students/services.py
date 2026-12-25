@@ -176,7 +176,11 @@ def _student_query(
             return stmt.where(false())
         if class_group_id is not None and class_group_id not in allowed_class_group_ids:
             return stmt.where(false())
-    if academic_level_id is not None or class_group_id is not None or allowed_class_group_ids is not None:
+    if (
+        academic_level_id is not None
+        or class_group_id is not None
+        or allowed_class_group_ids is not None
+    ):
         enroll_sub = (
             select(StudentEnrollment.student_id)
             .join(ClassGroup, ClassGroup.id == StudentEnrollment.class_group_id)
@@ -187,7 +191,9 @@ def _student_query(
             )
         )
         if allowed_class_group_ids is not None:
-            enroll_sub = enroll_sub.where(StudentEnrollment.class_group_id.in_(allowed_class_group_ids))
+            enroll_sub = enroll_sub.where(
+                StudentEnrollment.class_group_id.in_(allowed_class_group_ids)
+            )
         if class_group_id is not None:
             enroll_sub = enroll_sub.where(StudentEnrollment.class_group_id == class_group_id)
         if academic_level_id is not None:

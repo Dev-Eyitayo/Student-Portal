@@ -103,17 +103,30 @@ class StudentTermBehavioralRating(Base, TenantMixin, TimestampMixin):
             "school_id",
             "academic_term_id",
         ),
-        CheckConstraint("punctuality IS NULL OR (punctuality BETWEEN 1 AND 5)", name="chk_beh_punctuality"),
+        CheckConstraint(
+            "punctuality IS NULL OR (punctuality BETWEEN 1 AND 5)", name="chk_beh_punctuality"
+        ),
         CheckConstraint("neatness IS NULL OR (neatness BETWEEN 1 AND 5)", name="chk_beh_neatness"),
-        CheckConstraint("attentiveness IS NULL OR (attentiveness BETWEEN 1 AND 5)", name="chk_beh_attentiveness"),
+        CheckConstraint(
+            "attentiveness IS NULL OR (attentiveness BETWEEN 1 AND 5)", name="chk_beh_attentiveness"
+        ),
         CheckConstraint(
             "relationship_with_others IS NULL OR (relationship_with_others BETWEEN 1 AND 5)",
             name="chk_beh_relationship",
         ),
-        CheckConstraint("politeness IS NULL OR (politeness BETWEEN 1 AND 5)", name="chk_beh_politeness"),
-        CheckConstraint("responsiveness IS NULL OR (responsiveness BETWEEN 1 AND 5)", name="chk_beh_responsiveness"),
-        CheckConstraint("commitment IS NULL OR (commitment BETWEEN 1 AND 5)", name="chk_beh_commitment"),
-        CheckConstraint("consistency IS NULL OR (consistency BETWEEN 1 AND 5)", name="chk_beh_consistency"),
+        CheckConstraint(
+            "politeness IS NULL OR (politeness BETWEEN 1 AND 5)", name="chk_beh_politeness"
+        ),
+        CheckConstraint(
+            "responsiveness IS NULL OR (responsiveness BETWEEN 1 AND 5)",
+            name="chk_beh_responsiveness",
+        ),
+        CheckConstraint(
+            "commitment IS NULL OR (commitment BETWEEN 1 AND 5)", name="chk_beh_commitment"
+        ),
+        CheckConstraint(
+            "consistency IS NULL OR (consistency BETWEEN 1 AND 5)", name="chk_beh_consistency"
+        ),
         CheckConstraint(
             "crafts_drawing_painting IS NULL OR (crafts_drawing_painting BETWEEN 1 AND 5)",
             name="chk_beh_crafts",
@@ -127,12 +140,16 @@ class StudentTermBehavioralRating(Base, TenantMixin, TimestampMixin):
             "gardening_farming_skills IS NULL OR (gardening_farming_skills BETWEEN 1 AND 5)",
             name="chk_beh_gardening",
         ),
-        CheckConstraint("games_sports IS NULL OR (games_sports BETWEEN 1 AND 5)", name="chk_beh_games"),
+        CheckConstraint(
+            "games_sports IS NULL OR (games_sports BETWEEN 1 AND 5)", name="chk_beh_games"
+        ),
         CheckConstraint(
             "creativity_initiative IS NULL OR (creativity_initiative BETWEEN 1 AND 5)",
             name="chk_beh_creativity",
         ),
-        CheckConstraint("verbal_fluency IS NULL OR (verbal_fluency BETWEEN 1 AND 5)", name="chk_beh_verbal"),
+        CheckConstraint(
+            "verbal_fluency IS NULL OR (verbal_fluency BETWEEN 1 AND 5)", name="chk_beh_verbal"
+        ),
     )
 
     academic_term: Mapped["AcademicTerm"] = relationship("AcademicTerm")

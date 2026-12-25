@@ -116,7 +116,10 @@ def test_build_xlsm_preserves_vba_drawings_and_fixes_formulas():
         # Check 3RD TERM Report Card D6 school name & D9/J32 range fix
         s3_rc = etree.fromstring(zf.read(sheet_map["3RD TERM Report Card"]))
         rc_cells = {c.get("r"): c for c in s3_rc.findall(f".//{{{MAIN_NS}}}c")}
-        assert rc_cells["D6"].find(f"{{{MAIN_NS}}}is/{{{MAIN_NS}}}t").text == "Olivet Baptist High School"
+        assert (
+            rc_cells["D6"].find(f"{{{MAIN_NS}}}is/{{{MAIN_NS}}}t").text
+            == "Olivet Baptist High School"
+        )
         assert rc_cells["D9"].find(f"{{{MAIN_NS}}}f").text == 'COUNTIF(D14:D31,"=100")'
 
 
