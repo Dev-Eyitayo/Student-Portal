@@ -32,6 +32,7 @@ from app.modules.computation.schemas import (
     StudentBroadsheetRow,
     SubjectComputationResponse,
 )
+from app.modules.distribution.models import StudentTermBehavioralRating
 from app.modules.identity.models import School, SchoolConfiguration, User
 from app.modules.students.models import Student, StudentEnrollment
 from app.modules.subjects.models import (
@@ -574,6 +575,20 @@ async def calculate_term(
     snapshot = build_snapshot(config)
     subject_results = await _get_existing_subject_results(db, school_id, term.id)
     report_cards = await _get_existing_report_cards(db, school_id, term.id)
+    behavioral_ratings = {
+        b.student_enrollment_id: b
+        for b in (
+            await db.execute(
+                select(StudentTermBehavioralRating).where(
+                    StudentTermBehavioralRating.school_id == school_id,
+                    StudentTermBehavioralRating.academic_term_id == term.id,
+                    StudentTermBehavioralRating.deleted_at.is_(None),
+                )
+            )
+        )
+        .scalars()
+        .all()
+    }
     subject_results_upserted = 0
 
     for student_id, student_result in calculation.students.items():
@@ -628,6 +643,12 @@ async def calculate_term(
         card.total_students_in_level = student_result.total_students_in_level
         card.publication_status = "DRAFT"
         card.frozen_config_snapshot = snapshot
+        beh = behavioral_ratings.get(enrollment_id)
+        if beh is not None:
+            if not card.teacher_comment and beh.teacher_comment:
+                card.teacher_comment = beh.teacher_comment
+            if not card.principal_comment and beh.principal_comment:
+                card.principal_comment = beh.principal_comment
 
     await _apply_annual_data(
         db,

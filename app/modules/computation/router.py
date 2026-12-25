@@ -1,3 +1,4 @@
+from datetime import date
 from io import BytesIO
 from uuid import UUID
 
@@ -12,7 +13,7 @@ from app.core.dependencies import (
     require_school_id,
 )
 from app.modules.common.schemas import SuccessResponse
-from app.modules.computation import services
+from app.modules.computation import e_report_card_service, services
 from app.modules.computation.schemas import (
     BroadsheetResponse,
     CalculateTermRequest,
@@ -92,6 +93,33 @@ async def export_broadsheet(
     return StreamingResponse(
         BytesIO(xlsx_bytes),
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+@router.get("/e-report-cards/export")
+async def export_e_report_card(
+    academic_term_id: UUID = Query(...),
+    class_group_id: UUID | None = Query(None),
+    academic_level_id: UUID | None = Query(None),
+    department_id: UUID | None = Query(None),
+    next_term_begins: date | None = Query(None),
+    current_user: User = Depends(get_current_authenticated_user),
+    db: AsyncSession = Depends(get_tenant_db),
+):
+    file_bytes, filename, media_type = await e_report_card_service.export_e_report_card(
+        db,
+        require_school_id(current_user),
+        class_group_id=class_group_id,
+        academic_term_id=academic_term_id,
+        academic_level_id=academic_level_id,
+        department_id=department_id,
+        next_term_begins=next_term_begins,
+        current_user=current_user,
+    )
+    return StreamingResponse(
+        BytesIO(file_bytes),
+        media_type=media_type,
         headers={"Content-Disposition": f'attachment; filename="{filename}"'},
     )
 

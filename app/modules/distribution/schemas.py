@@ -1,8 +1,9 @@
 from datetime import datetime
 from decimal import Decimal
+from typing import Literal
 from uuid import UUID
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from app.modules.common.schemas import PageMeta
 
@@ -104,7 +105,7 @@ class ReportCardRemarksResponse(BaseModel):
 
 
 class BulkReportCardRemarksRequest(BaseModel):
-    report_card_ids: list[UUID] = Field(..., min_length=1)
+    report_card_ids: list[UUID] = Field(..., min_length=1, max_length=500)
     teacher_comment: str | None = Field(None, max_length=1000)
     principal_comment: str | None = Field(None, max_length=1000)
 
@@ -132,9 +133,20 @@ class NotifyTermResultsResponse(BaseModel):
 
 
 class BulkReportCardHoldRequest(BaseModel):
-    report_card_ids: list[UUID] = Field(..., min_length=1)
+    report_card_ids: list[UUID] = Field(default_factory=list, max_length=500)
     is_withheld: bool
     withheld_reason: str | None = Field(None, max_length=255)
+    apply_to_filter: bool = False
+    academic_term_id: UUID | None = None
+    class_group_id: UUID | None = None
+    academic_level_id: UUID | None = None
+    department_id: UUID | None = None
+    promotion_decision: str | None = Field(None, max_length=32)
+    hold_status: Literal["cleared", "withheld"] | None = None
+    remark_status: Literal["missing_teacher", "missing_principal", "complete"] | None = None
+    score_band: Literal["distinction", "credit", "pass", "fail"] | None = None
+    filter_withheld_reason: str | None = Field(None, max_length=255)
+    search: str | None = Field(None, max_length=120)
 
 
 class BulkReportCardHoldResponse(BaseModel):
@@ -173,6 +185,7 @@ class ReportCardListSummary(BaseModel):
     withheld_count: int = 0
     teacher_remarks_missing: int = 0
     principal_remarks_missing: int = 0
+    hold_reasons: list[str] = Field(default_factory=list)
 
 
 class ReportCardListResponse(BaseModel):
@@ -209,3 +222,123 @@ class StudentTranscriptResponse(BaseModel):
     student: TranscriptStudentInfo
     terms: list[TranscriptTermItem]
     cumulative_average: Decimal | None = None
+
+
+class CommentPresetCategoryOut(BaseModel):
+    key: str
+    label: str
+    comments: list[str]
+
+
+class CommentPresetsResponse(BaseModel):
+    tutor_categories: list[CommentPresetCategoryOut]
+    principal_term_presets: list[str]
+    principal_promotion_presets: list[str]
+
+
+class BehavioralRatingItemIn(BaseModel):
+    student_enrollment_id: UUID
+    punctuality: int | None = Field(None, ge=1, le=5)
+    neatness: int | None = Field(None, ge=1, le=5)
+    attentiveness: int | None = Field(None, ge=1, le=5)
+    relationship_with_others: int | None = Field(None, ge=1, le=5)
+    politeness: int | None = Field(None, ge=1, le=5)
+    responsiveness: int | None = Field(None, ge=1, le=5)
+    commitment: int | None = Field(None, ge=1, le=5)
+    consistency: int | None = Field(None, ge=1, le=5)
+    crafts_drawing_painting: int | None = Field(None, ge=1, le=5)
+    technical_skills: int | None = Field(None, ge=1, le=5)
+    ict_skills: int | None = Field(None, ge=1, le=5)
+    gardening_farming_skills: int | None = Field(None, ge=1, le=5)
+    games_sports: int | None = Field(None, ge=1, le=5)
+    creativity_initiative: int | None = Field(None, ge=1, le=5)
+    verbal_fluency: int | None = Field(None, ge=1, le=5)
+    teacher_comment: str | None = Field(None, max_length=1000)
+    principal_comment: str | None = Field(None, max_length=1000)
+
+
+class BehavioralRatingsBulkRequest(BaseModel):
+    class_group_id: UUID | None = None
+    academic_term_id: UUID
+    items: list[BehavioralRatingItemIn] = Field(default_factory=list, max_length=500)
+    apply_to_filter: bool = False
+    filter_mode: Literal[
+        "all", "missing_tutor", "missing_principal", "unrated", "high", "low"
+    ] = "all"
+    search: str | None = Field(None, max_length=120)
+    teacher_comment: str | None = Field(None, max_length=1000)
+    principal_comment: str | None = Field(None, max_length=1000)
+
+    @model_validator(mode="after")
+    def _validate_bulk_payload(self) -> "BehavioralRatingsBulkRequest":
+        if self.apply_to_filter:
+            if (
+                "teacher_comment" not in self.model_fields_set
+                and "principal_comment" not in self.model_fields_set
+            ):
+                raise ValueError(
+                    "Please provide a teacher_comment or principal_comment when apply_to_filter is true."
+                )
+        elif not self.items:
+            raise ValueError("Please provide at least one student rating item.")
+        return self
+
+
+class BehavioralRatingsBulkResponse(BaseModel):
+    updated_count: int
+    message: str
+
+
+class BehavioralRatingStudentRow(BaseModel):
+    student_enrollment_id: UUID
+    student_id: UUID
+    class_group_id: UUID
+    class_group_name: str
+    admission_number: str
+    full_name: str
+    avg_percentage: Decimal | None = None
+    has_passed: bool | None = None
+    punctuality: int | None = None
+    neatness: int | None = None
+    attentiveness: int | None = None
+    relationship_with_others: int | None = None
+    politeness: int | None = None
+    responsiveness: int | None = None
+    commitment: int | None = None
+    consistency: int | None = None
+    crafts_drawing_painting: int | None = None
+    technical_skills: int | None = None
+    ict_skills: int | None = None
+    gardening_farming_skills: int | None = None
+    games_sports: int | None = None
+    creativity_initiative: int | None = None
+    verbal_fluency: int | None = None
+    teacher_comment: str | None = None
+    principal_comment: str | None = None
+    is_published: bool = False
+
+
+class BehavioralRatingsListResponse(BaseModel):
+    class_group_id: UUID | None = None
+    class_group_name: str
+    academic_term_id: UUID
+    academic_term_name: str
+    term_order: int
+    is_locked: bool
+    can_edit_principal_comment: bool
+    total_students: int = 0
+    meta: PageMeta | None = None
+    students: list[BehavioralRatingStudentRow]
+
+
+class AutoFillCommentsRequest(BaseModel):
+    class_group_id: UUID | None = None
+    academic_term_id: UUID
+    target: Literal["teacher", "principal", "both"] = "teacher"
+    mode: Literal["missing_only", "overwrite"] = "missing_only"
+
+
+class AutoFillCommentsResponse(BaseModel):
+    updated_count: int
+    message: str
+    students: list[BehavioralRatingStudentRow]
