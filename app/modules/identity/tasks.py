@@ -63,6 +63,12 @@ def send_staff_invitation_email(
         subject=subject,
         html=html,
     )
+    logger.info(
+        "Staff invitation email sent task_id=%s message_id=%s retries=%s",
+        self.request.id,
+        message_id,
+        self.request.retries,
+    )
     return {"status": "sent", "email": email, "message_id": message_id}
 
 
@@ -99,6 +105,12 @@ def send_email_verification_email(
         subject=subject,
         html=html,
     )
+    logger.info(
+        "Email verification sent task_id=%s message_id=%s retries=%s",
+        self.request.id,
+        message_id,
+        self.request.retries,
+    )
     return {"status": "sent", "email": email, "message_id": message_id}
 
 
@@ -133,6 +145,12 @@ def send_password_reset_email(
         subject=subject,
         html=html,
     )
+    logger.info(
+        "Password reset email sent task_id=%s message_id=%s retries=%s",
+        self.request.id,
+        message_id,
+        self.request.retries,
+    )
     return {"status": "sent", "email": email, "message_id": message_id}
 
 
@@ -158,6 +176,12 @@ def send_password_changed_alert_email(
         to_name=first_name,
         subject=subject,
         html=html,
+    )
+    logger.info(
+        "Password changed alert email sent task_id=%s message_id=%s retries=%s",
+        self.request.id,
+        message_id,
+        self.request.retries,
     )
     return {"status": "sent", "email": email, "message_id": message_id}
 
@@ -299,6 +323,14 @@ async def _process_staff_bulk_import_inner(
             email_errors += 1
             logger.exception("Could not queue a staff invitation email")
 
+    logger.info(
+        "Completed staff bulk import job=%s school_id=%s created=%s invitations_queued=%s email_errors=%s",
+        job_id,
+        school_id,
+        provisioned.created,
+        invitations_queued,
+        email_errors,
+    )
     return _result(
         school_id,
         "completed",

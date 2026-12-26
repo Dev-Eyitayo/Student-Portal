@@ -1,6 +1,8 @@
 from celery import Celery
+from celery.signals import setup_logging, worker_process_init, worker_process_shutdown
 
 from app.core.config import get_settings
+from app.core.logging import configure_logging, shutdown_logging
 
 settings = get_settings()
 
@@ -32,6 +34,7 @@ celery_app.conf.update(
     task_track_started=True,
     task_always_eager=settings.CELERY_TASK_ALWAYS_EAGER,
     task_store_eager_result=settings.CELERY_TASK_ALWAYS_EAGER,
+    worker_hijack_root_logger=False,
     task_default_queue="default",
     broker_transport_options={"visibility_timeout": 3600},
     task_routes={
@@ -52,3 +55,18 @@ if broker_url.startswith("rediss://"):
     celery_app.conf.broker_use_ssl = _ssl_options
 if settings.CELERY_RESULT_BACKEND and settings.CELERY_RESULT_BACKEND.startswith("rediss://"):
     celery_app.conf.redis_backend_use_ssl = _ssl_options
+
+
+@setup_logging.connect
+def _configure_celery_logging(**_kwargs) -> None:
+    configure_logging(role="celery")
+
+
+@worker_process_init.connect
+def _init_worker_process_logging(**_kwargs) -> None:
+    configure_logging(role="celery")
+
+
+@worker_process_shutdown.connect
+def _shutdown_worker_process_logging(**_kwargs) -> None:
+    shutdown_logging()

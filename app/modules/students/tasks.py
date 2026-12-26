@@ -70,6 +70,13 @@ async def _process_student_bulk_import_inner(
     actor_ip: str,
     filename: str,
 ) -> dict[str, Any]:
+    logger.info(
+        "Starting student bulk import job=%s school_id=%s actor_id=%s filename=%s",
+        job_id,
+        school_id,
+        actor_id,
+        filename,
+    )
     key = STAGING_KEY.format(school_id=school_id, job_id=job_id)
 
     try:
@@ -94,6 +101,7 @@ async def _process_student_bulk_import_inner(
         )
 
     if not encoded_file:
+        logger.warning("Staged student import expired job=%s school_id=%s", job_id, school_id)
         return _result(
             school_id,
             "failed",
@@ -112,6 +120,9 @@ async def _process_student_bulk_import_inner(
     try:
         file_bytes = base64.b64decode(encoded_file)
     except Exception:
+        logger.warning(
+            "Staged student import base64 decode failed job=%s school_id=%s", job_id, school_id
+        )
         return _result(
             school_id,
             "failed",
@@ -128,6 +139,12 @@ async def _process_student_bulk_import_inner(
 
     parsed = parse_student_import_file(filename, file_bytes)
     if not parsed.is_valid:
+        logger.warning(
+            "Student bulk import validation failed job=%s school_id=%s error_count=%s",
+            job_id,
+            school_id,
+            len(parsed.errors),
+        )
         return _result(
             school_id,
             "failed_validation",
@@ -153,6 +170,12 @@ async def _process_student_bulk_import_inner(
         reset_tenant_scope(tokens)
 
     if provisioned.errors:
+        logger.warning(
+            "Student bulk import provisioning failed job=%s school_id=%s error_count=%s",
+            job_id,
+            school_id,
+            len(provisioned.errors),
+        )
         return _result(
             school_id,
             "failed_validation",
@@ -160,6 +183,12 @@ async def _process_student_bulk_import_inner(
             errors=provisioned.errors,
         )
 
+    logger.info(
+        "Completed student bulk import job=%s school_id=%s created=%s",
+        job_id,
+        school_id,
+        provisioned.created,
+    )
     return _result(
         school_id,
         "completed",
