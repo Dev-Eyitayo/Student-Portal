@@ -155,3 +155,109 @@ class StudentTermBehavioralRating(Base, TenantMixin, TimestampMixin):
     academic_term: Mapped["AcademicTerm"] = relationship("AcademicTerm")
     student_enrollment: Mapped["StudentEnrollment"] = relationship("StudentEnrollment")
     updated_by: Mapped["User | None"] = relationship("User")
+
+
+class ResultEmailSchedule(Base, TenantMixin, TimestampMixin):
+    __tablename__ = "result_email_schedules"
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=generate_uuid7)
+    academic_term_id: Mapped[UUID] = mapped_column(
+        ForeignKey("academic_terms.id", ondelete="RESTRICT"), nullable=False
+    )
+    created_by_user_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    scheduled_for: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    send_mode: Mapped[str] = mapped_column(String(16), default="scheduled", nullable=False)
+    target_mode: Mapped[str] = mapped_column(String(24), default="unsent_cleared", nullable=False)
+    status: Mapped[str] = mapped_column(String(24), default="SCHEDULED", nullable=False)
+
+    total_eligible: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    sent_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    failed_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    skipped_withheld_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    skipped_no_email_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    skipped_already_sent_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+
+    processing_started_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    cancelled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    error_summary: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+    __table_args__ = (
+        Index(
+            "uq_result_email_schedules_active_term",
+            "school_id",
+            "academic_term_id",
+            unique=True,
+            postgresql_where=text("status IN ('SCHEDULED', 'PROCESSING') AND deleted_at IS NULL"),
+        ),
+        Index(
+            "idx_result_email_schedules_due",
+            "status",
+            "scheduled_for",
+            postgresql_where=text("deleted_at IS NULL"),
+        ),
+        Index(
+            "idx_result_email_schedules_term_history",
+            "school_id",
+            "academic_term_id",
+            "created_at",
+        ),
+    )
+
+    academic_term: Mapped["AcademicTerm"] = relationship("AcademicTerm")
+    created_by: Mapped["User | None"] = relationship("User")
+
+
+class ResultEmailDelivery(Base, TenantMixin, TimestampMixin):
+    __tablename__ = "result_email_deliveries"
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=generate_uuid7)
+    academic_term_id: Mapped[UUID] = mapped_column(
+        ForeignKey("academic_terms.id", ondelete="RESTRICT"), nullable=False
+    )
+    student_enrollment_id: Mapped[UUID] = mapped_column(
+        ForeignKey("student_enrollments.id", ondelete="RESTRICT"), nullable=False
+    )
+    term_report_card_id: Mapped[UUID] = mapped_column(
+        ForeignKey("term_report_cards.id", ondelete="CASCADE"), nullable=False
+    )
+    last_schedule_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey("result_email_schedules.id", ondelete="SET NULL"), nullable=True
+    )
+    recipient_email: Mapped[str] = mapped_column(String(255), nullable=False)
+    recipient_name: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    status: Mapped[str] = mapped_column(String(24), default="PENDING", nullable=False)
+    provider_message_id: Mapped[str | None] = mapped_column(String(255), nullable=True, index=True)
+    attempt_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    last_attempted_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    delivered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+    __table_args__ = (
+        Index(
+            "uq_result_email_deliveries_term_enrollment",
+            "school_id",
+            "academic_term_id",
+            "student_enrollment_id",
+            unique=True,
+            postgresql_where=text("deleted_at IS NULL"),
+        ),
+        Index(
+            "idx_result_email_deliveries_term_status",
+            "school_id",
+            "academic_term_id",
+            "status",
+        ),
+    )
+
+    academic_term: Mapped["AcademicTerm"] = relationship("AcademicTerm")
+    student_enrollment: Mapped["StudentEnrollment"] = relationship("StudentEnrollment")
+    term_report_card: Mapped["TermReportCard"] = relationship("TermReportCard")
+    last_schedule: Mapped["ResultEmailSchedule | None"] = relationship("ResultEmailSchedule")

@@ -1667,7 +1667,43 @@ async def build_relaxation_suggestions(
             )
         )
 
-    return suggestions
+    def _canonical_fix_key(s: RelaxationSuggestion) -> tuple[Any, ...] | None:
+        if not s.auto_fixable or not s.action_type:
+            return None
+        p = s.action_payload or {}
+        if s.action_type == "ADD_BELL_CAPACITY":
+            return (s.action_type, str(p.get("bell_schedule_id")))
+        if s.action_type == "RAISE_TEACHER_CAP":
+            return (s.action_type, str(p.get("teacher_id")), str(p.get("cap_type")))
+        if s.action_type == "SOFTEN_TEACHER_AVAILABILITY":
+            return (s.action_type, str(p.get("teacher_id")), str(p.get("day_of_week")))
+        if s.action_type == "MERGE_SYNC_GROUP":
+            pair = tuple(
+                sorted([str(p.get("class_subject_id")), str(p.get("other_class_subject_id"))])
+            )
+            return (s.action_type, pair)
+        if s.action_type in ("CHANGE_ROOM", "RAISE_SUBJECT_DAILY_CAP"):
+            return (s.action_type, str(p.get("class_subject_id")))
+        return (s.action_type, tuple(sorted((str(k), str(v)) for k, v in p.items())))
+
+    deduped: list[RelaxationSuggestion] = []
+    seen_fix_idx: dict[tuple[Any, ...], int] = {}
+    for s in suggestions:
+        headline = s.diagnostic_message.split("\n", 1)[0]
+        if headline and headline not in s.affected_diagnostics:
+            s.affected_diagnostics.append(headline)
+        key = _canonical_fix_key(s)
+        if key is not None and key in seen_fix_idx:
+            existing = deduped[seen_fix_idx[key]]
+            existing.affected_count += 1
+            if headline and headline not in existing.affected_diagnostics:
+                existing.affected_diagnostics.append(headline)
+            continue
+        if key is not None:
+            seen_fix_idx[key] = len(deduped)
+        deduped.append(s)
+
+    return deduped
 
 
 async def _add_bell_capacity(
@@ -1743,16 +1779,21 @@ async def apply_relaxation(
     if req.action_type == "MERGE_SYNC_GROUP":
         this_id = UUID(payload["class_subject_id"])
         other_id = UUID(payload["other_class_subject_id"])
-        existing_item = (
-            await db.execute(
-                select(TimetableSyncGroupItem).where(
-                    TimetableSyncGroupItem.school_id == school_id,
-                    TimetableSyncGroupItem.class_subject_id == other_id,
-                    TimetableSyncGroupItem.deleted_at.is_(None),
+        existing_items = (
+            (
+                await db.execute(
+                    select(TimetableSyncGroupItem).where(
+                        TimetableSyncGroupItem.school_id == school_id,
+                        TimetableSyncGroupItem.class_subject_id.in_([this_id, other_id]),
+                        TimetableSyncGroupItem.deleted_at.is_(None),
+                    )
                 )
             )
-        ).scalar_one_or_none()
-        if existing_item is not None:
+            .scalars()
+            .all()
+        )
+        if existing_items:
+            existing_item = existing_items[0]
             sg = (
                 await db.execute(
                     select(TimetableSyncGroup)
@@ -1761,12 +1802,14 @@ async def apply_relaxation(
                 )
             ).scalar_one()
             existing_ids = [i.class_subject_id for i in sg.items if i.deleted_at is None]
+            if this_id in existing_ids and other_id in existing_ids:
+                return {"applied": True, "already_applied": True}
             await update_sync_group(
                 db,
                 school_id,
                 sg.id,
                 SyncGroupUpdateRequest(
-                    class_subject_ids=list(dict.fromkeys([*existing_ids, this_id]))
+                    class_subject_ids=list(dict.fromkeys([*existing_ids, this_id, other_id]))
                 ),
                 audit,
             )
@@ -1959,6 +2002,17 @@ async def apply_relaxation(
             (r for r in rows if r.day_of_week is None or r.day_of_week == day_of_week), None
         )
         if match is None:
+            already_avoid = await db.scalar(
+                select(TeacherAvailability).where(
+                    TeacherAvailability.school_id == school_id,
+                    TeacherAvailability.academic_session_id == session_id,
+                    TeacherAvailability.teacher_id == teacher_id,
+                    TeacherAvailability.availability_type == AvailabilityType.AVOID.value,
+                    TeacherAvailability.deleted_at.is_(None),
+                )
+            )
+            if already_avoid is not None:
+                return {"applied": True, "already_applied": True}
             raise ResourceNotFoundException("teacher availability window", teacher_id)
         now = _now_utc()
         match.deleted_at = now
@@ -3029,3 +3083,105 @@ async def parse_natural_language_constraint(
         confidence="LOW",
         warnings=["Use the Rules or Teacher Availability tabs for custom configurations."],
     )
+
+
+async def export_timetable(
+    db: AsyncSession,
+    school_id: UUID,
+    timetable_id: UUID,
+    *,
+    export_format: str,
+    scope: str,
+    class_group_id: UUID | None = None,
+    teacher_id: UUID | None = None,
+    level_category: str | None = None,
+) -> tuple[bytes, str, str]:
+    """Generate a server-side XLSX, PDF, or DOCX timetable export."""
+    from app.modules.identity.models import School
+    from app.modules.timetable.export import (
+        build_timetable_docx,
+        build_timetable_pdf,
+        build_timetable_xlsx,
+    )
+
+    fmt = export_format.lower()
+    if fmt not in {"xlsx", "pdf", "docx"}:
+        raise ValidationException("Unsupported export format. Choose xlsx, pdf, or docx.")
+
+    tt = await _get_timetable_or_404(db, school_id, timetable_id)
+    school = await db.scalar(select(School).where(School.id == school_id))
+    school_name = school.name if school else "School"
+    subtitle = f"{tt.name} ({tt.status.replace('_', ' ').title()})"
+
+    if scope == "class_group":
+        if not class_group_id:
+            raise ValidationException("Please select a class arm to export.")
+        cg = await db.scalar(
+            select(ClassGroup).where(
+                ClassGroup.id == class_group_id,
+                ClassGroup.school_id == school_id,
+                ClassGroup.deleted_at.is_(None),
+            )
+        )
+        if not cg:
+            raise ResourceNotFoundException("Class arm", str(class_group_id))
+        slots, entries, _ = await _build_entry_views(
+            db, school_id, tt, class_group_id=class_group_id
+        )
+        title = f"{cg.display_name} Timetable"
+        class_groups: list[dict[str, Any]] | None = None
+    elif scope == "teacher":
+        if not teacher_id:
+            raise ValidationException("Teacher ID is required for teacher timetable export.")
+        teacher = await db.scalar(
+            select(User).where(
+                User.id == teacher_id,
+                User.school_id == school_id,
+                User.deleted_at.is_(None),
+            )
+        )
+        if not teacher:
+            raise ResourceNotFoundException("Staff member", str(teacher_id))
+        teacher_label = f"{teacher.first_name} {teacher.last_name}".strip()
+        slots, entries, _ = await _build_entry_views(db, school_id, tt, teacher_id=teacher_id)
+        title = f"{teacher_label} Schedule"
+        class_groups = None
+    elif scope == "master":
+        slots, entries, cg_summaries = await _build_entry_views(db, school_id, tt)
+        if level_category and level_category != "ALL":
+            cg_summaries = [g for g in cg_summaries if g.get("level_category") == level_category]
+            allowed_ids = {str(g["id"]) for g in cg_summaries}
+            entries = [e for e in entries if str(e.class_group_id) in allowed_ids]
+            entry_slot_ids = {str(e.timetable_slot_id) for e in entries}
+            matching_schedule_ids = {
+                s.bell_schedule_id for s in slots if str(s.id) in entry_slot_ids
+            }
+            if matching_schedule_ids:
+                slots = [s for s in slots if s.bell_schedule_id in matching_schedule_ids]
+        title = "Master Timetable"
+        class_groups = cg_summaries
+    else:
+        raise ValidationException("Invalid export scope. Choose master, class_group, or teacher.")
+
+    builders = {
+        "xlsx": build_timetable_xlsx,
+        "pdf": build_timetable_pdf,
+        "docx": build_timetable_docx,
+    }
+    file_bytes = builders[fmt](
+        school_name=school_name,
+        title=title,
+        subtitle=subtitle,
+        slots=slots,
+        entries=entries,
+        scope=scope,
+        class_groups=class_groups,
+    )
+    slug = re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-") or "timetable"
+    filename = f"{slug}.{fmt}"
+    media_types = {
+        "xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "pdf": "application/pdf",
+        "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    }
+    return file_bytes, filename, media_types[fmt]

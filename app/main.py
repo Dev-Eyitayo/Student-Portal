@@ -26,7 +26,7 @@ from app.core.logging import (
 )
 from app.core.redis import close_redis, init_redis
 from app.core.rls import verify_rls_enforcement
-from app.core.security import get_client_ip
+from app.core.security import get_client_ip, get_jwks
 from app.modules.academic_structure.router import class_groups_router, dashboard_router
 from app.modules.academic_structure.router import router as structure_router
 from app.modules.assessments.router import router as assessments_router
@@ -36,6 +36,7 @@ from app.modules.computation.router import router as computation_router
 from app.modules.distribution.router import (
     publication_distribution_router,
     results_router,
+    webhooks_router,
 )
 from app.modules.identity.router import router as identity_router
 from app.modules.identity.seed import seed_system_permissions
@@ -162,6 +163,7 @@ def create_app() -> FastAPI:
     app.include_router(publication_router, prefix="/api/v1")
     app.include_router(publication_distribution_router, prefix="/api/v1")
     app.include_router(results_router, prefix="/api/v1")
+    app.include_router(webhooks_router, prefix="/api/v1")
     app.include_router(audit_router, prefix="/api/v1")
     app.include_router(timetable_router, prefix="/api/v1")
 
@@ -176,6 +178,10 @@ def create_app() -> FastAPI:
                 "environment": settings.ENVIRONMENT,
             },
         }
+
+    @app.get("/.well-known/jwks.json", include_in_schema=False)
+    async def jwks_endpoint():
+        return get_jwks()
 
     @app.get("/", tags=["System"])
     async def root():

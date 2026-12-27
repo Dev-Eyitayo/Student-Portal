@@ -174,6 +174,7 @@ async def export_e_report_card(
             db,
             school=school,
             cg=cg,
+            level_category=level.category,
             target_term=target_term,
             session=session,
             next_term_begins=next_term_begins,
@@ -183,7 +184,7 @@ async def export_e_report_card(
 
     # Multi-arm ZIP export for "All arms"
     cg_stmt = (
-        select(ClassGroup)
+        select(ClassGroup, AcademicLevel.category)
         .join(AcademicLevel, AcademicLevel.id == ClassGroup.academic_level_id)
         .where(
             ClassGroup.school_id == school_id,
@@ -199,12 +200,12 @@ async def export_e_report_card(
     if department_id is not None:
         cg_stmt = cg_stmt.where(ClassGroup.department_id == department_id)
 
-    arms = list((await db.execute(cg_stmt)).scalars().all())
+    arms = list((await db.execute(cg_stmt)).all())
     if not arms:
         raise ValidationException("No secondary class arms found for the selected filters.")
 
-    permitted_arms: list[ClassGroup] = []
-    for arm in arms:
+    permitted_arms: list[tuple[ClassGroup, str]] = []
+    for arm, arm_category in arms:
         can_pub = await user_has_permission(
             db,
             current_user,
@@ -222,23 +223,31 @@ async def export_e_report_card(
             class_group_id=arm.id,
         )
         if can_pub or can_app:
-            permitted_arms.append(arm)
+            permitted_arms.append((arm, arm_category))
 
     if not permitted_arms:
         raise InsufficientPermissionException("reports:publish")
 
     zip_buf = io.BytesIO()
+    seen_filenames: set[str] = set()
     with zipfile.ZipFile(zip_buf, "w", zipfile.ZIP_DEFLATED) as zf:
-        for arm in permitted_arms:
+        for arm, arm_category in permitted_arms:
             xlsm_bytes, filename = await _export_single_arm_xlsm(
                 db,
                 school=school,
                 cg=arm,
+                level_category=arm_category,
                 target_term=target_term,
                 session=session,
                 next_term_begins=next_term_begins,
                 current_user=current_user,
             )
+            if filename in seen_filenames:
+                stem, dot, ext = filename.rpartition(".")
+                filename = (
+                    f"{stem}_{arm.id.hex[:6]}.{ext}" if dot else f"{filename}_{arm.id.hex[:6]}"
+                )
+            seen_filenames.add(filename)
             zf.writestr(filename, xlsm_bytes)
 
     safe_term = sanitize_filename_segment(target_term.name)
@@ -251,6 +260,7 @@ async def _export_single_arm_xlsm(
     *,
     school: School,
     cg: ClassGroup,
+    level_category: str,
     target_term: AcademicTerm,
     session: AcademicSession,
     next_term_begins: date | None,
@@ -311,7 +321,11 @@ async def _export_single_arm_xlsm(
     if cg.class_teacher_id is not None:
         tutor_row = (
             await db.execute(
-                select(User.first_name, User.last_name).where(User.id == cg.class_teacher_id)
+                select(User.first_name, User.last_name).where(
+                    User.id == cg.class_teacher_id,
+                    User.school_id == school_id,
+                    User.deleted_at.is_(None),
+                )
             )
         ).one_or_none()
         if tutor_row:
@@ -646,6 +660,7 @@ async def _export_single_arm_xlsm(
         subject_names=subject_names,
         roster_students=roster_rows,
         terms=tuple(term_datas),
+        level_category=level_category,
     )
 
     xlsm_bytes = await asyncio.to_thread(build_e_report_card_xlsm, workbook_input)

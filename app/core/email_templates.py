@@ -384,3 +384,40 @@ def build_email_verification_email(
         footer_note="If you did not register a school on Olive, you can safely ignore this email.",
     )
     return subject, html
+
+
+def build_school_archive_ready_email(
+    *,
+    first_name: str,
+    school_name: str,
+    download_url: str,
+    expire_days: int,
+    summary_counts: dict[str, int],
+    app_url: str,
+) -> tuple[str, str]:
+    subject = f"Your {school_name} data archive is ready on Olive"
+    html = render_olive_email(
+        title=subject,
+        preheader=f"Download the requested school data export for {school_name}.",
+        header_title=school_name,
+        header_subtitle="School Data Archive Export",
+        logo_url=f"{app_url.rstrip('/')}/logo.png",
+        greeting=f"Hello {first_name},",
+        paragraphs=[
+            f"Your requested data archive for {school_name} has finished generating.",
+            f"Use the secure link below to download the .zip archive. For security, this link expires in {expire_days} days.",
+        ],
+        cta_label="Download school archive (.zip)",
+        cta_url=download_url,
+        meta_rows=[
+            ("School", school_name),
+            ("Students exported", str(summary_counts.get("students", 0))),
+            ("Staff exported", str(summary_counts.get("staff", 0))),
+            ("Scores exported", str(summary_counts.get("scores", 0))),
+            ("Report cards exported", str(summary_counts.get("report_cards", 0))),
+            ("Link validity", f"{expire_days} days"),
+        ],
+        sign_off_name="Olive Security & Privacy Desk",
+        footer_note="Only authorized school administrators can request this archive. If you did not request it, please review your school audit logs immediately.",
+    )
+    return subject, html

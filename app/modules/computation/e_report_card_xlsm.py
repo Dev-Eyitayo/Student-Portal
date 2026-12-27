@@ -17,6 +17,7 @@ from pathlib import Path
 from lxml import etree
 
 TEMPLATE_PATH = Path(__file__).resolve().parent / "templates" / "sss_e_report_card.xlsm"
+JSS_TEMPLATE_PATH = Path(__file__).resolve().parent / "templates" / "jss_e_report_card.xlsm"
 
 MAIN_NS = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
 REL_NS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
@@ -100,6 +101,7 @@ class EReportCardWorkbookInput:
     subject_names: tuple[str, ...]  # up to 18
     roster_students: tuple[EReportCardStudentRow, ...]  # union for 1ST TERM Db A..E, CI
     terms: tuple[EReportCardTermData, ...] = field(default_factory=tuple)
+    level_category: str = "SENIOR_SECONDARY"
 
 
 def sanitize_excel_text(value: str | None) -> str:
@@ -265,10 +267,12 @@ def _write_cell_str(
     col_idx: int,
     value: str,
     template_styles: dict[int, str],
+    *,
+    force: bool = False,
 ) -> None:
     cell = _get_or_create_cell(row_el, row_num, col_idx, template_styles)
-    if cell.find(f"{{{MAIN_NS}}}f") is not None:
-        return  # Never overwrite formula cells
+    if not force and cell.find(f"{{{MAIN_NS}}}f") is not None:
+        return  # Never overwrite formula cells unless explicitly requested
     _set_inline_str(cell, sanitize_excel_text(value))
 
 
@@ -328,7 +332,8 @@ def _patch_db_sheet(
         for idx in range(MAX_SUBJECTS):
             subj_col = 11 + idx * step  # K2=11, N2=14... or K2=11, Q2=17...
             name = data.subject_names[idx] if idx < len(data.subject_names) else "---"
-            _write_cell_str(row2, 2, subj_col, name or "---", row2_styles)
+            # Force-overwrite template Row 2 subject header formulas (e.g. CK6..CK21)
+            _write_cell_str(row2, 2, subj_col, name or "---", row2_styles, force=True)
 
     # Clear cached values on all formula cells in rows 4..503
     for r_num in range(4, 4 + MAX_STUDENTS):
@@ -367,7 +372,7 @@ def _patch_db_sheet(
             _write_cell_str(row_el, row_num, 4, roster_st.gender, template_styles)
             _write_cell_str(row_el, row_num, 5, roster_st.class_name, template_styles)
             _write_cell_str(row_el, row_num, 87, roster_st.age_label, template_styles)
-            if sn == 1:
+            if sn == 1 and data.level_category != "JUNIOR_SECONDARY":
                 _write_cell_str(row_el, row_num, 90, data.class_category, template_styles)
         elif term_order == 1 and roster_st is None:
             for col_i in (2, 3, 4, 5, 87):
@@ -376,6 +381,9 @@ def _patch_db_sheet(
         if st is None:
             # Clear any sample values in this row if no student at this S/N
             _write_cell_num(row_el, row_num, 1, sn, template_styles)
+            if term_order in (2, 3):
+                for col_i in (2, 3, 4, 5):
+                    _write_cell_str(row_el, row_num, col_i, "", template_styles)
             for col_i in (6, 7, 8):
                 _write_cell_num(row_el, row_num, col_i, None, template_styles)
             step = 6 if term_order == 3 else 3
@@ -451,12 +459,19 @@ def _patch_db_sheet(
 
 def build_e_report_card_xlsm(data: EReportCardWorkbookInput) -> bytes:
     """Build the `.xlsm` e-Report Card workbook by patching the bundled template."""
+    if data.level_category not in ("JUNIOR_SECONDARY", "SENIOR_SECONDARY"):
+        raise ValueError(
+            f"Unsupported level_category '{data.level_category}' for Secondary e-Report Card."
+        )
     if len(data.roster_students) > MAX_STUDENTS:
         raise ValueError(f"Class arm exceeds template limit of {MAX_STUDENTS} students.")
     if len(data.subject_names) > MAX_SUBJECTS:
         raise ValueError(f"Class arm exceeds template limit of {MAX_SUBJECTS} subjects.")
 
-    template_bytes = TEMPLATE_PATH.read_bytes()
+    template_path = (
+        JSS_TEMPLATE_PATH if data.level_category == "JUNIOR_SECONDARY" else TEMPLATE_PATH
+    )
+    template_bytes = template_path.read_bytes()
     terms_by_order = {t.term_order: t for t in data.terms}
 
     with zipfile.ZipFile(io.BytesIO(template_bytes), "r") as zin:

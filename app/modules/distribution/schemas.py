@@ -3,7 +3,7 @@ from decimal import Decimal
 from typing import Literal
 from uuid import UUID
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.modules.common.schemas import PageMeta
 
@@ -342,3 +342,62 @@ class AutoFillCommentsResponse(BaseModel):
     updated_count: int
     message: str
     students: list[BehavioralRatingStudentRow]
+
+
+class ResultEmailAudienceBreakdown(BaseModel):
+    total_published: int = 0
+    cleared_with_email: int = 0
+    unsent_cleared_with_email: int = 0
+    failed_or_bounced_with_email: int = 0
+    already_sent_or_delivered: int = 0
+    withheld_count: int = 0
+    missing_email_count: int = 0
+
+
+class ResultEmailScheduleItem(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    academic_term_id: UUID
+    scheduled_for: datetime
+    send_mode: str
+    target_mode: str
+    status: str
+    total_eligible: int
+    sent_count: int
+    failed_count: int
+    skipped_withheld_count: int
+    skipped_no_email_count: int
+    skipped_already_sent_count: int
+    processing_started_at: datetime | None = None
+    completed_at: datetime | None = None
+    cancelled_at: datetime | None = None
+    error_summary: str | None = None
+    created_at: datetime
+
+
+class ResultEmailScheduleOverviewResponse(BaseModel):
+    academic_term_id: UUID
+    school_timezone: str
+    is_term_published: bool
+    email_dispatch_enabled: bool = False
+    audience: ResultEmailAudienceBreakdown
+    active_schedule: ResultEmailScheduleItem | None = None
+    latest_schedule: ResultEmailScheduleItem | None = None
+
+
+class ResultEmailScheduleCreateRequest(BaseModel):
+    academic_term_id: UUID
+    send_mode: Literal["immediate", "scheduled"] = "immediate"
+    target_mode: Literal["unsent_cleared", "retry_failed", "resend_all"] = "unsent_cleared"
+    scheduled_for: datetime | None = None
+
+
+class ResultEmailScheduleRescheduleRequest(BaseModel):
+    scheduled_for: datetime
+
+
+class ResultEmailWebhookResponse(BaseModel):
+    received: bool = True
+    updated: bool = False
+    event: str = ""

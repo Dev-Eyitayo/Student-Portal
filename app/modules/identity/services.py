@@ -1,7 +1,10 @@
 import asyncio
 import hashlib
+import io
+import json
 import logging
 import secrets
+import zipfile
 from copy import deepcopy
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
@@ -23,14 +26,23 @@ from app.core.exceptions import (
 )
 from app.core.redis import get_redis
 from app.core.security import (
+    build_otpauth_uri,
     consume_refresh_token,
     create_access_token,
+    create_mfa_pending_token,
     create_refresh_token,
     decode_token,
+    decrypt_mfa_secret,
+    encrypt_mfa_secret,
+    generate_recovery_codes,
+    generate_totp_secret,
     get_ip_subnet,
     hash_password,
     is_testing,
+    is_token_revoked,
+    revoke_access_token,
     verify_password,
+    verify_totp_code,
 )
 from app.core.storage import storage_service
 from app.modules.academic_structure.models import (
@@ -647,6 +659,13 @@ async def register_school_with_admin(
         last_name=req.admin_last_name.strip(),
         role="SCHOOL_ADMIN",
         is_active=True,
+        terms_accepted_at=datetime.now(UTC) if req.accept_terms else None,
+        terms_version=(req.terms_version or settings.CURRENT_TERMS_VERSION)
+        if req.accept_terms
+        else None,
+        privacy_version=(req.privacy_version or settings.CURRENT_PRIVACY_VERSION)
+        if req.accept_terms
+        else None,
     )
     db.add(admin_user)
     await db.flush()
@@ -1501,6 +1520,10 @@ async def accept_staff_invitation(
     user.is_active = True
     user.email_verified_at = user.email_verified_at or datetime.now(UTC)
     user.token_valid_after = datetime.now(UTC)
+    if req.accept_terms:
+        user.terms_accepted_at = datetime.now(UTC)
+        user.terms_version = req.terms_version or settings.CURRENT_TERMS_VERSION
+        user.privacy_version = req.privacy_version or settings.CURRENT_PRIVACY_VERSION
     if user.staff_profile:
         user.staff_profile.employment_status = "ACTIVE"
 
@@ -3216,3 +3239,519 @@ async def complete_password_reset(
     from app.modules.identity.tasks import send_password_changed_alert_email
 
     send_password_changed_alert_email.delay(user.email, user.first_name)
+
+
+# ---------------------------------------------------------------------------
+# Legal Acceptance, Optional TOTP MFA, and School Data Archive Export
+# ---------------------------------------------------------------------------
+
+_in_memory_pending_mfa: dict[str, str] = {}
+_in_memory_mfa_failures: dict[str, int] = {}
+_in_memory_mfa_used_steps: set[str] = set()
+
+
+async def record_user_legal_acceptance(
+    db: AsyncSession,
+    user: User,
+    *,
+    accept_terms: bool,
+    terms_version: str | None = None,
+    privacy_version: str | None = None,
+    actor_ip: str | None = None,
+) -> None:
+    """Persists timestamped Terms & Privacy acceptance when confirmed."""
+    if not accept_terms:
+        return
+    resolved_terms = (
+        terms_version.strip()
+        if terms_version and terms_version.strip() == settings.CURRENT_TERMS_VERSION
+        else settings.CURRENT_TERMS_VERSION
+    )
+    resolved_privacy = (
+        privacy_version.strip()
+        if privacy_version and privacy_version.strip() == settings.CURRENT_PRIVACY_VERSION
+        else settings.CURRENT_PRIVACY_VERSION
+    )
+    already_same = (
+        user.terms_accepted_at is not None
+        and user.terms_version == resolved_terms
+        and user.privacy_version == resolved_privacy
+    )
+    if already_same:
+        return
+
+    user.terms_accepted_at = datetime.now(UTC)
+    user.terms_version = resolved_terms
+    user.privacy_version = resolved_privacy
+
+    if user.school_id is not None:
+        await _scope_audit_to_school(db, user.school_id)
+        record_audit_log(
+            db,
+            AuditContext(
+                school_id=user.school_id,
+                actor_id=user.id,
+                actor_ip=actor_ip or "0.0.0.0",
+            ),
+            action="LEGAL_TERMS_ACCEPTED",
+            resource_type="User",
+            resource_id=user.id,
+            diff_payload={
+                "terms_version": resolved_terms,
+                "privacy_version": resolved_privacy,
+            },
+        )
+    await db.commit()
+
+
+async def _store_pending_mfa_secret(user_id: UUID, encrypted_secret: str) -> None:
+    key = f"mfa:pending:{user_id}"
+    _in_memory_pending_mfa[str(user_id)] = encrypted_secret
+    if is_testing:
+        return
+    try:
+        client = get_redis()
+        await client.set(key, encrypted_secret, ex=600)
+    except Exception:
+        logger.warning("Redis unavailable storing pending MFA secret; using memory fallback")
+
+
+async def _get_pending_mfa_secret(user_id: UUID) -> str | None:
+    if not is_testing:
+        try:
+            client = get_redis()
+            val = await client.get(f"mfa:pending:{user_id}")
+            if val:
+                return val.decode("utf-8") if isinstance(val, bytes) else str(val)
+        except Exception:
+            logger.debug("Redis unavailable reading pending MFA secret", exc_info=True)
+    return _in_memory_pending_mfa.get(str(user_id))
+
+
+async def _clear_pending_mfa_secret(user_id: UUID) -> None:
+    _in_memory_pending_mfa.pop(str(user_id), None)
+    if is_testing:
+        return
+    try:
+        client = get_redis()
+        await client.delete(f"mfa:pending:{user_id}")
+    except Exception:
+        pass
+
+
+async def _claim_totp_step(user_id: UUID, step: int) -> bool:
+    """Prevents replay of a 6-digit TOTP code within the same 30s time step."""
+    marker = f"{user_id}:{step}"
+    if marker in _in_memory_mfa_used_steps:
+        return False
+    if not is_testing:
+        try:
+            client = get_redis()
+            claimed = await client.set(f"mfa:used:{marker}", "1", ex=90, nx=True)
+            if not claimed:
+                return False
+        except Exception:
+            logger.debug("Redis unavailable checking TOTP replay", exc_info=True)
+    _in_memory_mfa_used_steps.add(marker)
+    return True
+
+
+async def _enforce_mfa_rate_limit(user_id: UUID) -> None:
+    key = f"mfa:fail:{user_id}"
+    if not is_testing:
+        try:
+            client = get_redis()
+            count = await client.get(key)
+            if count and int(count) >= 5:
+                raise HTTPException(
+                    status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                    detail="Too many incorrect verification codes. Please wait 5 minutes and try again.",
+                )
+            return
+        except HTTPException:
+            raise
+        except Exception:
+            pass
+    if _in_memory_mfa_failures.get(str(user_id), 0) >= 5:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many incorrect verification codes. Please wait 5 minutes and try again.",
+        )
+
+
+async def _record_mfa_failure(user_id: UUID) -> None:
+    uid = str(user_id)
+    _in_memory_mfa_failures[uid] = _in_memory_mfa_failures.get(uid, 0) + 1
+    if is_testing:
+        return
+    try:
+        client = get_redis()
+        pipe = client.pipeline()
+        pipe.incr(f"mfa:fail:{user_id}")
+        pipe.expire(f"mfa:fail:{user_id}", 300)
+        await pipe.execute()
+    except Exception:
+        pass
+
+
+async def _clear_mfa_failures(user_id: UUID) -> None:
+    _in_memory_mfa_failures.pop(str(user_id), None)
+    if is_testing:
+        return
+    try:
+        client = get_redis()
+        await client.delete(f"mfa:fail:{user_id}")
+    except Exception:
+        pass
+
+
+async def _verify_user_totp_or_recovery(user: User, code: str) -> tuple[bool, bool]:
+    """
+    Verifies a 6-digit TOTP code or a single-use recovery code.
+    Returns (valid, used_recovery_code).
+    """
+    if user.mfa_secret:
+        secret = decrypt_mfa_secret(user.mfa_secret)
+        matched_step = verify_totp_code(secret, code)
+        if matched_step is not None:
+            if not await _claim_totp_step(user.id, matched_step):
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="That verification code was already used. Please wait for the next 6-digit code in your authenticator app.",
+                )
+            return True, False
+
+    normalized = code.strip().upper()
+    if user.mfa_recovery_codes:
+        remaining: list[str] = []
+        matched = False
+        for hashed_code in user.mfa_recovery_codes:
+            if not matched and await asyncio.to_thread(verify_password, normalized, hashed_code):
+                matched = True
+            else:
+                remaining.append(hashed_code)
+        if matched:
+            user.mfa_recovery_codes = remaining
+            return True, True
+
+    return False, False
+
+
+async def setup_user_mfa(user: User) -> tuple[str, str]:
+    """Starts optional TOTP MFA setup for any authenticated user."""
+    secret = generate_totp_secret()
+    await _store_pending_mfa_secret(user.id, encrypt_mfa_secret(secret))
+    otpauth_uri = build_otpauth_uri(secret=secret, account_email=user.email)
+    return secret, otpauth_uri
+
+
+async def verify_and_enable_user_mfa(
+    db: AsyncSession,
+    user: User,
+    *,
+    code: str,
+    audit: AuditContext | None = None,
+) -> list[str]:
+    await _enforce_mfa_rate_limit(user.id)
+    pending_encrypted = await _get_pending_mfa_secret(user.id)
+    if not pending_encrypted:
+        raise ValidationException(
+            "Your MFA setup session has expired. Please start authenticator setup again."
+        )
+    secret = decrypt_mfa_secret(pending_encrypted)
+    matched_step = verify_totp_code(secret, code)
+    if matched_step is None:
+        await _record_mfa_failure(user.id)
+        raise ValidationException(
+            "That 6-digit code didn't match your authenticator app. Please check your device time and try again."
+        )
+    if not await _claim_totp_step(user.id, matched_step):
+        raise ValidationException(
+            "That code was already used. Please wait for the next 6-digit code."
+        )
+
+    await _clear_mfa_failures(user.id)
+    recovery_codes = generate_recovery_codes(8)
+    hashed_codes = [await asyncio.to_thread(hash_password, c) for c in recovery_codes]
+
+    user.mfa_secret = encrypt_mfa_secret(secret)
+    user.mfa_recovery_codes = hashed_codes
+    user.is_mfa_enabled = True
+    await _clear_pending_mfa_secret(user.id)
+
+    if user.school_id is not None and audit is not None:
+        await _scope_audit_to_school(db, user.school_id)
+        record_audit_log(
+            db,
+            audit,
+            action="MFA_ENABLED",
+            resource_type="User",
+            resource_id=user.id,
+            diff_payload={"is_mfa_enabled": True},
+        )
+    await db.commit()
+    return recovery_codes
+
+
+async def disable_user_mfa(
+    db: AsyncSession,
+    user: User,
+    *,
+    password: str,
+    code: str,
+    audit: AuditContext | None = None,
+) -> None:
+    await _enforce_mfa_rate_limit(user.id)
+    locked_res = await db.execute(select(User).where(User.id == user.id).with_for_update())
+    locked_user = locked_res.scalar_one()
+    if not locked_user.is_mfa_enabled:
+        raise ValidationException(
+            "Two-factor authentication is not currently enabled on your account."
+        )
+    if not await asyncio.to_thread(verify_password, password, locked_user.password_hash):
+        await _record_mfa_failure(locked_user.id)
+        raise ValidationException("Your current password is incorrect.")
+
+    valid, _ = await _verify_user_totp_or_recovery(locked_user, code)
+    if not valid:
+        await _record_mfa_failure(locked_user.id)
+        raise ValidationException("The verification or recovery code is invalid.")
+
+    await _clear_mfa_failures(locked_user.id)
+    locked_user.is_mfa_enabled = False
+    locked_user.mfa_secret = None
+    locked_user.mfa_recovery_codes = None
+
+    if locked_user.school_id is not None and audit is not None:
+        await _scope_audit_to_school(db, locked_user.school_id)
+        record_audit_log(
+            db,
+            audit,
+            action="MFA_DISABLED",
+            resource_type="User",
+            resource_id=locked_user.id,
+            diff_payload={"is_mfa_enabled": False},
+        )
+    await db.commit()
+
+
+async def complete_mfa_login_challenge(
+    db: AsyncSession,
+    *,
+    mfa_token: str,
+    code: str,
+    remember_me: bool | None = None,
+    actor_ip: str | None = None,
+) -> tuple[TokenResponse, bool]:
+    try:
+        payload = decode_token(mfa_token)
+    except Exception:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Your verification session expired. Please sign in with your email and password again.",
+        ) from None
+
+    if payload.get("type") != "mfa_pending" or not payload.get("sub") or not payload.get("jti"):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Your verification session is invalid. Please sign in again.",
+        )
+
+    if await is_token_revoked(payload["jti"]):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="This verification session has already been used. Please sign in again.",
+        )
+
+    user_id = UUID(payload["sub"])
+    await _enforce_mfa_rate_limit(user_id)
+
+    stmt = (
+        select(User)
+        .options(selectinload(User.school), selectinload(User.staff_profile))
+        .where(User.id == user_id, User.is_active.is_(True), User.deleted_at.is_(None))
+        .with_for_update()
+    )
+    result = await db.execute(stmt)
+    user = result.scalar_one_or_none()
+    if not user or not user.is_mfa_enabled:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="This account could not complete two-factor verification.",
+        )
+    if user.school is not None and not user.school.is_active:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Your school account is currently inactive. Please contact support.",
+        )
+    iat_ts = payload.get("iat")
+    if iat_ts is not None and user.token_valid_after:
+        if datetime.fromtimestamp(iat_ts, tz=UTC) < user.token_valid_after.replace(microsecond=0):
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Your session is no longer valid. Please sign in again.",
+            )
+
+    valid, used_recovery = await _verify_user_totp_or_recovery(user, code)
+    if not valid:
+        await _record_mfa_failure(user.id)
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="That verification code is invalid. Please check your authenticator app or use a recovery code.",
+        )
+
+    await _clear_mfa_failures(user.id)
+    await revoke_access_token(payload["jti"], expires_in_seconds=300)
+    user.last_login_at = datetime.now(UTC)
+    effective_remember = (
+        remember_me if remember_me is not None else bool(payload.get("remember_me", False))
+    )
+
+    if user.school_id is not None:
+        await _scope_audit_to_school(db, user.school_id)
+        record_audit_log(
+            db,
+            AuditContext(
+                school_id=user.school_id,
+                actor_id=user.id,
+                actor_ip=actor_ip or "0.0.0.0",
+            ),
+            action="MFA_RECOVERY_CODE_USED" if used_recovery else "MFA_CHALLENGE_PASSED",
+            resource_type="User",
+            resource_id=user.id,
+            diff_payload={"used_recovery_code": used_recovery},
+        )
+    await db.commit()
+
+    tokens = await create_tokens_for_user(user, remember_me=effective_remember)
+    return tokens, effective_remember
+
+
+def create_mfa_challenge_response(user: User, remember_me: bool = False) -> TokenResponse:
+    return TokenResponse(
+        access_token="",
+        refresh_token="",
+        token_type="bearer",
+        expires_in=0,
+        mfa_required=True,
+        mfa_token=create_mfa_pending_token(str(user.id), remember_me=remember_me),
+    )
+
+
+def _model_to_dict(obj: Any, *, exclude: set[str] | None = None) -> dict[str, Any]:
+    skip = exclude or set()
+    return {
+        col.name: getattr(obj, col.name) for col in obj.__table__.columns if col.name not in skip
+    }
+
+
+async def build_school_archive_zip(
+    db: AsyncSession, school_id: UUID
+) -> tuple[str, str, bytes, dict[str, int]]:
+    """
+    Compiles a structured JSON .zip archive of a school's institutional records
+    under active PostgreSQL RLS tenant scoping.
+    """
+    from app.modules.academic_structure.models import AcademicSession, AcademicTerm
+    from app.modules.assessments.models import AssessmentScore
+    from app.modules.audit.models import AuditLog
+    from app.modules.computation.models import TermReportCard
+    from app.modules.students.models import Student, StudentEnrollment
+
+    school_res = await db.execute(select(School).where(School.id == school_id))
+    school = school_res.scalar_one_or_none()
+    if not school:
+        raise ResourceNotFoundException("school", school_id)
+
+    config_res = await db.execute(
+        select(SchoolConfiguration).where(SchoolConfiguration.school_id == school_id)
+    )
+    config = config_res.scalar_one_or_none()
+
+    sessions = (
+        (await db.execute(select(AcademicSession).where(AcademicSession.school_id == school_id)))
+        .scalars()
+        .all()
+    )
+    terms = (
+        (await db.execute(select(AcademicTerm).where(AcademicTerm.school_id == school_id)))
+        .scalars()
+        .all()
+    )
+    staff_users = (
+        (await db.execute(select(User).where(User.school_id == school_id))).scalars().all()
+    )
+    students = (
+        (await db.execute(select(Student).where(Student.school_id == school_id))).scalars().all()
+    )
+    enrollments = (
+        (
+            await db.execute(
+                select(StudentEnrollment).where(StudentEnrollment.school_id == school_id)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    scores = (
+        (await db.execute(select(AssessmentScore).where(AssessmentScore.school_id == school_id)))
+        .scalars()
+        .all()
+    )
+    report_cards = (
+        (await db.execute(select(TermReportCard).where(TermReportCard.school_id == school_id)))
+        .scalars()
+        .all()
+    )
+    audit_logs = (
+        (
+            await db.execute(
+                select(AuditLog)
+                .where(AuditLog.school_id == school_id)
+                .order_by(AuditLog.timestamp.desc())
+                .limit(10000)
+            )
+        )
+        .scalars()
+        .all()
+    )
+
+    counts = {
+        "students": len(students),
+        "staff": len(staff_users),
+        "scores": len(scores),
+        "report_cards": len(report_cards),
+    }
+
+    files: dict[str, Any] = {
+        "school_profile.json": {
+            "exported_at": datetime.now(UTC).isoformat(),
+            "school": _model_to_dict(school),
+            "configuration": _model_to_dict(config) if config else None,
+        },
+        "academic_sessions_and_terms.json": {
+            "sessions": [_model_to_dict(s) for s in sessions],
+            "terms": [_model_to_dict(t) for t in terms],
+        },
+        "staff.json": [
+            _model_to_dict(
+                u,
+                exclude={"password_hash", "mfa_secret", "mfa_recovery_codes"},
+            )
+            for u in staff_users
+        ],
+        "students_and_enrollments.json": {
+            "students": [_model_to_dict(s) for s in students],
+            "enrollments": [_model_to_dict(e) for e in enrollments],
+        },
+        "scores_and_assessments.json": [_model_to_dict(sc) for sc in scores],
+        "published_report_cards.json": [_model_to_dict(rc) for rc in report_cards],
+        "audit_logs.json": [_model_to_dict(al) for al in audit_logs],
+    }
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
+        for filename, payload in files.items():
+            zf.writestr(filename, json.dumps(payload, indent=2, default=str))
+
+    return school.slug, school.name, buf.getvalue(), counts

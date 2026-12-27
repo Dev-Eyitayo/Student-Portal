@@ -1,7 +1,10 @@
+from io import BytesIO
+from typing import Literal
 from uuid import UUID
 
 from celery.result import AsyncResult
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from fastapi.responses import StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.celery_app import celery_app
@@ -723,6 +726,62 @@ async def get_master_timetable(
 ):
     return SuccessResponse[TimetableMasterGridResponse](
         data=await services.get_master_timetable(db, require_school_id(current_user), timetable_id)
+    )
+
+
+@router.get("/schedules/{timetable_id}/export")
+async def export_timetable(
+    timetable_id: UUID,
+    format: Literal["xlsx", "pdf", "docx"] = Query("xlsx"),
+    scope: Literal["master", "class_group", "teacher"] = Query("master"),
+    class_group_id: UUID | None = Query(None),
+    teacher_id: UUID | None = Query(None),
+    level_category: str | None = Query(None),
+    current_user: User = Depends(get_current_authenticated_user),
+    db: AsyncSession = Depends(get_tenant_db),
+):
+    school_id = require_school_id(current_user)
+    can_manage_timetable = await user_has_permission(db, current_user, "timetable:manage")
+    if not can_manage_timetable:
+        tt = await services.get_timetable(db, school_id, timetable_id)
+        if tt.status != "PUBLISHED":
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Draft timetables can only be exported by timetable managers.",
+            )
+    if scope == "master":
+        if not can_manage_timetable:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="You do not have permission to export the master timetable.",
+            )
+    elif scope == "teacher":
+        effective_teacher_id = teacher_id or current_user.id
+        if effective_teacher_id != current_user.id:
+            can_view = can_manage_timetable or await user_has_permission(
+                db, current_user, "users:manage"
+            )
+            if not can_view:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="You do not have permission to export this teacher's timetable.",
+                )
+        teacher_id = effective_teacher_id
+
+    file_bytes, filename, media_type = await services.export_timetable(
+        db,
+        school_id,
+        timetable_id,
+        export_format=format,
+        scope=scope,
+        class_group_id=class_group_id,
+        teacher_id=teacher_id,
+        level_category=level_category,
+    )
+    return StreamingResponse(
+        BytesIO(file_bytes),
+        media_type=media_type,
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
     )
 
 

@@ -1493,8 +1493,25 @@ def _solve_once(
         }
         return message, details
 
+    grouped_unplaced: dict[tuple[tuple[str, ...], bool], list[_BlockUnit]] = {}
     for unit in unplaced_units:
-        message, details = _explain_unplaced(unit)
+        key = (tuple(sorted(str(m.class_subject_id) for m in unit.members)), unit.is_double)
+        grouped_unplaced.setdefault(key, []).append(unit)
+
+    for units_group in grouped_unplaced.values():
+        rep = units_group[0]
+        message, details = _explain_unplaced(rep)
+        count = len(units_group)
+        details["unplaced_count"] = count
+        if count > 1:
+            unit_word = "double periods" if rep.is_double else "periods"
+            first_line, *rest_lines = message.split("\n")
+            if first_line.startswith("Could not place "):
+                first_line = (
+                    f"Could not place {count} {unit_word} of "
+                    + first_line[len("Could not place ") :]
+                )
+            message = "\n".join([first_line, *rest_lines])
         diagnostics.append(
             SolverConflictDiagnostic(code="UNPLACED_PERIOD", message=message, details=details)
         )

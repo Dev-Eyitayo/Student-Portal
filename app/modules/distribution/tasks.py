@@ -1,10 +1,19 @@
+import asyncio
 import logging
 from typing import Any
+from uuid import UUID
 
 from app.core.celery_app import celery_app
 from app.core.config import get_settings
+from app.core.database import (
+    async_engine,
+    async_session_factory,
+    reset_tenant_scope,
+    set_tenant_scope,
+)
 from app.core.email_templates import build_term_result_email
 from app.core.mail import mail_client
+from app.core.redis import close_redis
 
 logger = logging.getLogger(__name__)
 
@@ -76,3 +85,69 @@ def send_term_result_notifications(
             failed,
         )
     return {"sent": sent, "failed": failed}
+
+
+async def _run_dispatch_due_result_email_schedules() -> list[tuple[str, str]]:
+    from app.modules.distribution.scheduling_services import claim_due_result_email_schedules
+
+    tokens = set_tenant_scope(None, is_super_admin=True)
+    try:
+        async with async_session_factory() as session:
+            return await claim_due_result_email_schedules(session, limit=50)
+    finally:
+        reset_tenant_scope(tokens)
+        await close_redis()
+        await async_engine.dispose()
+
+
+async def _run_execute_result_email_schedule(schedule_id: UUID, school_id: UUID) -> dict[str, Any]:
+    from app.modules.distribution.scheduling_services import execute_result_email_schedule_async
+
+    tokens = set_tenant_scope(school_id, is_super_admin=False)
+    try:
+        async with async_session_factory() as session:
+            return await execute_result_email_schedule_async(
+                session,
+                schedule_id=schedule_id,
+                school_id=school_id,
+            )
+    finally:
+        reset_tenant_scope(tokens)
+        await close_redis()
+        await async_engine.dispose()
+
+
+@celery_app.task(
+    bind=True,
+    name="app.modules.distribution.tasks.dispatch_due_result_email_schedules",
+)
+def dispatch_due_result_email_schedules(self) -> dict[str, Any]:
+    claimed = asyncio.run(_run_dispatch_due_result_email_schedules())
+    for schedule_id, school_id in claimed:
+        execute_result_email_schedule.delay(schedule_id, school_id)
+    if claimed:
+        logger.info(
+            "Dispatched %s due result email schedule(s) task_id=%s",
+            len(claimed),
+            self.request.id,
+        )
+    return {"dispatched": len(claimed)}
+
+
+@celery_app.task(
+    bind=True,
+    name="app.modules.distribution.tasks.execute_result_email_schedule",
+)
+def execute_result_email_schedule(
+    self,
+    schedule_id: str,
+    school_id: str,
+) -> dict[str, Any]:
+    result = asyncio.run(_run_execute_result_email_schedule(UUID(schedule_id), UUID(school_id)))
+    logger.info(
+        "Executed result email schedule task_id=%s schedule_id=%s result=%s",
+        self.request.id,
+        schedule_id,
+        result,
+    )
+    return result

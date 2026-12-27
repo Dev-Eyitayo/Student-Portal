@@ -134,3 +134,132 @@ def test_build_xlsm_enforces_subject_and_student_limits():
     )
     with pytest.raises(ValueError, match="18 subjects"):
         build_e_report_card_xlsm(too_many_subjects)
+
+
+def test_build_jss_xlsm_uses_jss_template_and_fixes_formulas():
+    base = _sample_workbook_input()
+    jss_input = EReportCardWorkbookInput(
+        school_name=base.school_name,
+        class_category="General",
+        subject_names=base.subject_names,
+        roster_students=base.roster_students,
+        terms=base.terms,
+        level_category="JUNIOR_SECONDARY",
+    )
+    xlsm_bytes = build_e_report_card_xlsm(jss_input)
+    with zipfile.ZipFile(io.BytesIO(xlsm_bytes), "r") as zf:
+        names = set(zf.namelist())
+        assert "xl/vbaProject.bin" in names
+        assert "xl/calcChain.xml" not in names
+
+        wb_root = etree.fromstring(zf.read("xl/workbook.xml"))
+        rels_root = etree.fromstring(zf.read("xl/_rels/workbook.xml.rels"))
+        rel_ns = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+        rid_map = {el.get("Id"): "xl/" + el.get("Target").lstrip("/") for el in rels_root}
+        sheet_map = {
+            el.get("name"): rid_map[el.get(f"{{{rel_ns}}}id")]
+            for el in wb_root.findall(f".//{{{MAIN_NS}}}sheet")
+        }
+
+        s3_db = etree.fromstring(zf.read(sheet_map["3RD TERM Db"]))
+        cells = {c.get("r"): c for c in s3_db.findall(f".//{{{MAIN_NS}}}c")}
+        dn4_f = cells["DN4"].find(f"{{{MAIN_NS}}}f")
+        assert dn4_f is not None and "DG4,DM4" in (dn4_f.text or "")
+
+        s1_db = etree.fromstring(zf.read(sheet_map["1ST TERM Db"]))
+        s1_cells = {c.get("r"): c for c in s1_db.findall(f".//{{{MAIN_NS}}}c")}
+        assert "CL4" not in s1_cells or s1_cells["CL4"].find(f"{{{MAIN_NS}}}is") is None
+
+        s3_rc = etree.fromstring(zf.read(sheet_map["3RD TERM Report Card"]))
+        rc_cells = {c.get("r"): c for c in s3_rc.findall(f".//{{{MAIN_NS}}}c")}
+        assert (
+            rc_cells["D6"].find(f"{{{MAIN_NS}}}is/{{{MAIN_NS}}}t").text
+            == "Olivet Baptist High School"
+        )
+        assert rc_cells["D9"].find(f"{{{MAIN_NS}}}f").text == 'COUNTIF(D14:D31,"=100")'
+        assert rc_cells["J32"].find(f"{{{MAIN_NS}}}f").text == "SUM(J14:J31)"
+
+
+def test_jss_patches_subjects_beyond_two_second_term_and_validates_limits():
+    base = _sample_workbook_input()
+    s1 = base.roster_students[0]
+    s1_three_subjects = EReportCardStudentRow(
+        serial_no=1,
+        full_name=s1.full_name,
+        admission_number=s1.admission_number,
+        gender=s1.gender,
+        class_name="JSS 1 A",
+        age_label="11 yrs",
+        total_students_in_class=1,
+        times_school_opened=120,
+        times_present=118,
+        subject_scores=(
+            EReportCardSubjectScore(ca_score=Decimal("24"), exam_score=Decimal("60")),
+            EReportCardSubjectScore(ca_score=Decimal("20"), exam_score=Decimal("55")),
+            EReportCardSubjectScore(ca_score=Decimal("25"), exam_score=Decimal("62")),
+        ),
+        affective_ratings=s1.affective_ratings,
+        psychomotor_ratings=s1.psychomotor_ratings,
+        teacher_comment="Steady progress.",
+        principal_comment="Promoted.",
+        tutor_name="Mrs. Lawal",
+    )
+    jss_input = EReportCardWorkbookInput(
+        school_name=base.school_name,
+        class_category="General",
+        subject_names=("Mathematics", "English Studies", "Basic Science Custom"),
+        roster_students=(s1_three_subjects,),
+        terms=(
+            EReportCardTermData(
+                term_order=1,
+                term_label="FIRST",
+                session_name="2026/2027",
+                next_term_begins_text="Next Term Begins soon.",
+                students=(s1_three_subjects,),
+            ),
+            EReportCardTermData(
+                term_order=2,
+                term_label="SECOND",
+                session_name="2026/2027",
+                next_term_begins_text="Next Term Begins soon.",
+                students=(s1_three_subjects,),
+            ),
+        ),
+        level_category="JUNIOR_SECONDARY",
+    )
+    xlsm_bytes = build_e_report_card_xlsm(jss_input)
+    with zipfile.ZipFile(io.BytesIO(xlsm_bytes), "r") as zf:
+        wb_root = etree.fromstring(zf.read("xl/workbook.xml"))
+        rels_root = etree.fromstring(zf.read("xl/_rels/workbook.xml.rels"))
+        rel_ns = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+        rid_map = {el.get("Id"): "xl/" + el.get("Target").lstrip("/") for el in rels_root}
+        sheet_map = {
+            el.get("name"): rid_map[el.get(f"{{{rel_ns}}}id")]
+            for el in wb_root.findall(f".//{{{MAIN_NS}}}sheet")
+        }
+
+        # Subject 3 (Q2) in 1ST TERM Db and 2ND TERM Db  must overwrite template formula CK6/CJ6
+        s1_db = etree.fromstring(zf.read(sheet_map["1ST TERM Db"]))
+        s1_cells = {c.get("r"): c for c in s1_db.findall(f".//{{{MAIN_NS}}}c")}
+        assert s1_cells["Q2"].find(f"{{{MAIN_NS}}}is/{{{MAIN_NS}}}t").text == "Basic Science Custom"
+        assert s1_cells["Q2"].find(f"{{{MAIN_NS}}}f") is None
+
+        s2_db = etree.fromstring(zf.read(sheet_map["2ND TERM Db "]))
+        s2_cells = {c.get("r"): c for c in s2_db.findall(f".//{{{MAIN_NS}}}c")}
+        assert s2_cells["Q2"].find(f"{{{MAIN_NS}}}is/{{{MAIN_NS}}}t").text == "Basic Science Custom"
+        assert s2_cells["P4"].find(f"{{{MAIN_NS}}}v").text == "25"
+        assert s2_cells["Q4"].find(f"{{{MAIN_NS}}}v").text == "62"
+
+    # Invalid level_category & > 500 students & empty sanitize_filename_segment
+    with pytest.raises(ValueError, match="Unsupported level_category"):
+        build_e_report_card_xlsm(
+            EReportCardWorkbookInput(
+                school_name=base.school_name,
+                class_category="General",
+                subject_names=base.subject_names,
+                roster_students=base.roster_students,
+                terms=base.terms,
+                level_category="PRIMARY",
+            )
+        )
+    assert sanitize_filename_segment("///") == "export"

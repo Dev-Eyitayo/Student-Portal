@@ -16,10 +16,14 @@ from app.core.email_templates import (
     build_email_verification_email,
     build_password_changed_alert_email,
     build_password_reset_email,
+    build_school_archive_ready_email,
     build_staff_invitation_email,
 )
 from app.core.mail import EmailDeliveryError, mail_client
 from app.core.redis import close_redis, get_redis
+from app.core.security import create_archive_download_token
+from app.core.storage import storage_service
+from app.modules.common.models import generate_uuid7
 from app.modules.identity import services
 from app.modules.identity.bulk_import import parse_staff_import_file
 
@@ -339,3 +343,70 @@ async def _process_staff_bulk_import_inner(
         email_errors=email_errors,
         errors=[],
     )
+
+
+async def _run_export_school_archive(school_id: UUID) -> tuple[str, str, bytes, dict[str, int]]:
+    tokens = set_tenant_scope(school_id, False)
+    try:
+        async with async_session_factory() as session:
+            return await services.build_school_archive_zip(session, school_id)
+    finally:
+        reset_tenant_scope(tokens)
+        await close_redis()
+        await async_engine.dispose()
+
+
+@celery_app.task(
+    bind=True,
+    name="app.modules.identity.tasks.export_school_archive_task",
+    autoretry_for=(EmailDeliveryError,),
+    retry_backoff=True,
+    max_retries=3,
+)
+def export_school_archive_task(
+    self,
+    school_id: str,
+    recipient_email: str,
+    recipient_name: str,
+) -> dict[str, Any]:
+    settings = get_settings()
+    school_uuid = UUID(school_id)
+    slug, school_name, zip_bytes, counts = asyncio.run(_run_export_school_archive(school_uuid))
+
+    export_id = str(generate_uuid7())
+    storage_path = storage_service.save_school_export_archive_sync(
+        school_slug=slug,
+        export_id=export_id,
+        content=zip_bytes,
+    )
+    expire_days = 7
+    download_token = create_archive_download_token(
+        school_id=school_id,
+        storage_path=storage_path,
+        expires_days=expire_days,
+    )
+    download_url = (
+        f"{settings.APP_URL.rstrip('/')}/api/v1/identity/schools/{school_id}"
+        f"/export-archive/download?token={download_token}"
+    )
+    subject, html = build_school_archive_ready_email(
+        first_name=recipient_name or "Administrator",
+        school_name=school_name,
+        download_url=download_url,
+        expire_days=expire_days,
+        summary_counts=counts,
+        app_url=settings.APP_URL.rstrip("/"),
+    )
+    message_id = mail_client.send_sync(
+        to_email=recipient_email,
+        to_name=recipient_name,
+        subject=subject,
+        html=html,
+    )
+    logger.info(
+        "School archive export emailed task_id=%s school_id=%s message_id=%s",
+        self.request.id,
+        school_id,
+        message_id,
+    )
+    return _result(school_id, "sent", email=recipient_email, message_id=message_id, **counts)
