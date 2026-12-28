@@ -136,6 +136,20 @@ class ScoresIncompleteException(DomainException):
 
 
 async def domain_exception_handler(request: Request, exc: DomainException) -> JSONResponse:
+    if exc.status_code in (401, 403, 409):
+        logger.warning(
+            "Domain exception %s (%s) on %s %s",
+            exc.code,
+            exc.status_code,
+            request.method,
+            request.url.path,
+            extra={
+                "error_code": exc.code,
+                "status_code": exc.status_code,
+                "path": str(request.url.path),
+                "method": request.method,
+            },
+        )
     return JSONResponse(
         status_code=exc.status_code,
         content={
@@ -195,6 +209,35 @@ async def http_exception_handler(request: Request, exc: HTTPException) -> JSONRe
                 exc.status_code, "The request could not be completed. Please try again."
             )
 
+    if exc.status_code >= 500:
+        logger.error(
+            "HTTP exception %s (%s) on %s %s",
+            code,
+            exc.status_code,
+            request.method,
+            request.url.path,
+            extra={
+                "error_code": code,
+                "status_code": exc.status_code,
+                "path": str(request.url.path),
+                "method": request.method,
+            },
+        )
+    elif exc.status_code in (401, 403, 429):
+        logger.warning(
+            "HTTP exception %s (%s) on %s %s",
+            code,
+            exc.status_code,
+            request.method,
+            request.url.path,
+            extra={
+                "error_code": code,
+                "status_code": exc.status_code,
+                "path": str(request.url.path),
+                "method": request.method,
+            },
+        )
+
     return JSONResponse(
         status_code=exc.status_code,
         content={
@@ -225,6 +268,19 @@ async def request_validation_exception_handler(
             }
         )
 
+    logger.warning(
+        "Request validation error on %s %s (fields: %s)",
+        request.method,
+        request.url.path,
+        ", ".join(d["field"] for d in details),
+        extra={
+            "error_code": "VALIDATION_ERROR",
+            "status_code": 422,
+            "path": str(request.url.path),
+            "method": request.method,
+        },
+    )
+
     return JSONResponse(
         status_code=422,
         content={
@@ -243,7 +299,13 @@ async def request_validation_exception_handler(
 
 async def unhandled_exception_handler(request: Request, exc: Exception) -> JSONResponse:
     """Returns a safe, standard error envelope for unexpected failures."""
-    logger.exception("Unhandled API exception", exc_info=exc)
+    logger.exception(
+        "Unhandled API exception on %s %s",
+        request.method,
+        request.url.path,
+        exc_info=exc,
+        extra={"method": request.method, "path": str(request.url.path), "status_code": 500},
+    )
     return JSONResponse(
         status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
         content={

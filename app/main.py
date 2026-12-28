@@ -1,8 +1,10 @@
 import logging
+import re
+import time
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 
@@ -16,12 +18,20 @@ from app.core.exceptions import (
     request_validation_exception_handler,
     unhandled_exception_handler,
 )
+from app.core.logging import (
+    configure_logging,
+    is_queue_listener_active,
+    request_id_var,
+    shutdown_logging,
+)
 from app.core.redis import close_redis, init_redis
 from app.core.rls import verify_rls_enforcement
+from app.core.security import get_client_ip
 from app.modules.academic_structure.router import class_groups_router, dashboard_router
 from app.modules.academic_structure.router import router as structure_router
 from app.modules.assessments.router import router as assessments_router
 from app.modules.audit.router import router as audit_router
+from app.modules.common.models import generate_uuid7
 from app.modules.computation.router import router as computation_router
 from app.modules.distribution.router import (
     publication_distribution_router,
@@ -41,9 +51,17 @@ from app.modules.timetable.router import router as timetable_router
 settings = get_settings()
 logger = logging.getLogger(__name__)
 
+_REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+_SKIP_ACCESS_LOG_PATHS = frozenset(
+    {"/api/v1/health", "/", "/docs", "/redoc", "/openapi.json", "/favicon.ico"}
+)
+
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
+    if not is_queue_listener_active():
+        configure_logging(role="api")
+
     # Production must never run with a role that bypasses Row-Level Security.
     if settings.ENVIRONMENT not in ("development", "testing", "test"):
         async with async_session_factory() as session:
@@ -63,9 +81,11 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         yield
     finally:
         await close_redis()
+        shutdown_logging()
 
 
 def create_app() -> FastAPI:
+    configure_logging(role="api")
     app = FastAPI(
         title=settings.APP_NAME,
         version="1.0.0",
@@ -83,6 +103,44 @@ def create_app() -> FastAPI:
         allow_methods=["*"],
         allow_headers=["*"],
     )
+
+    @app.middleware("http")
+    async def request_logging_middleware(request: Request, call_next):
+        incoming_id = request.headers.get("X-Request-ID", "").strip()
+        request_id = incoming_id if _REQUEST_ID_RE.fullmatch(incoming_id) else str(generate_uuid7())
+        token = request_id_var.set(request_id)
+        start = time.perf_counter()
+        status_code = 500
+        try:
+            response = await call_next(request)
+            status_code = response.status_code
+            response.headers["X-Request-ID"] = request_id
+            return response
+        finally:
+            duration_ms = round((time.perf_counter() - start) * 1000, 2)
+            path = str(request.url.path)
+            if path not in _SKIP_ACCESS_LOG_PATHS or status_code >= 500:
+                log_level = (
+                    logging.ERROR
+                    if status_code >= 500
+                    else (logging.WARNING if status_code >= 400 else logging.INFO)
+                )
+                logger.log(
+                    log_level,
+                    "%s %s -> %s (%.2fms)",
+                    request.method,
+                    path,
+                    status_code,
+                    duration_ms,
+                    extra={
+                        "method": request.method,
+                        "path": path,
+                        "status_code": status_code,
+                        "duration_ms": duration_ms,
+                        "client_ip": get_client_ip(request),
+                    },
+                )
+            request_id_var.reset(token)
 
     # Exception Handlers
     app.add_exception_handler(DomainException, domain_exception_handler)

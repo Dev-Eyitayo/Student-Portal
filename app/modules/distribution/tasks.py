@@ -26,6 +26,14 @@ def send_term_result_notifications(
     frontend_url = settings.FRONTEND_APP_URL.rstrip("/")
     sent = 0
     failed = 0
+    logger.info(
+        "Sending term result notifications task_id=%s school=%s term=%s session=%s recipients=%s",
+        self.request.id,
+        school_name,
+        term_name,
+        session_name,
+        len(recipients),
+    )
     for item in recipients:
         token = item["token"]
         guardian_email = item["guardian_email"]
@@ -51,6 +59,20 @@ def send_term_result_notifications(
             sent += 1
         except Exception:
             failed += 1
-            logger.exception("Failed sending result notification to %s", guardian_email)
+            logger.exception("Failed sending result notification task_id=%s", self.request.id)
 
+    if failed > 0:
+        logger.warning(
+            "Completed term result notifications with failures task_id=%s sent=%s failed=%s",
+            self.request.id,
+            sent,
+            failed,
+        )
+    else:
+        logger.info(
+            "Completed term result notifications task_id=%s sent=%s failed=%s",
+            self.request.id,
+            sent,
+            failed,
+        )
     return {"sent": sent, "failed": failed}

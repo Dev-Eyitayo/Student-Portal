@@ -1,4 +1,6 @@
 from functools import lru_cache
+from pathlib import Path
+from typing import Literal
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from pydantic import model_validator
@@ -115,6 +117,15 @@ class Settings(BaseSettings):
     MAIL_API_KEY: str | None = None
     MAIL_DOMAIN: str | None = None
 
+    # Logging
+    LOG_LEVEL: str = "INFO"
+    LOG_FORMAT: Literal["json", "plain"] | None = None
+    LOG_TO_FILE: bool = True
+    LOG_DIR: str = "var/logs"
+    LOG_FILE_NAME: str = "project.log"
+    LOG_MAX_BYTES: int = 10 * 1024 * 1024
+    LOG_BACKUP_COUNT: int = 30
+
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 
     @model_validator(mode="after")
@@ -167,6 +178,28 @@ class Settings(BaseSettings):
                 raise ValueError(
                     "SECRET_KEY must be configured with a secure high-entropy key in production."
                 )
+
+        # Normalize and validate logging settings
+        self.LOG_LEVEL = self.LOG_LEVEL.strip().upper()
+        if self.LOG_LEVEL not in {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}:
+            raise ValueError("LOG_LEVEL must be one of DEBUG, INFO, WARNING, ERROR, CRITICAL.")
+        if self.LOG_FORMAT is None:
+            self.LOG_FORMAT = (
+                "plain" if self.ENVIRONMENT in ("development", "testing", "test") else "json"
+            )
+        self.LOG_DIR = self.LOG_DIR.strip()
+        if not self.LOG_DIR or ".." in Path(self.LOG_DIR).parts:
+            raise ValueError(
+                "LOG_DIR must be a non-empty path without parent-directory ('..') segments."
+            )
+        self.LOG_FILE_NAME = self.LOG_FILE_NAME.strip()
+        if (
+            not self.LOG_FILE_NAME
+            or "/" in self.LOG_FILE_NAME
+            or "\\" in self.LOG_FILE_NAME
+            or ".." in self.LOG_FILE_NAME
+        ):
+            raise ValueError("LOG_FILE_NAME must be a plain filename without path separators.")
 
         return self
 

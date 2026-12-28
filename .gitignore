@@ -58,6 +58,8 @@ load_tests/k6/results/
 local_storage/
 media/
 reports_cache/
+logs/
+*.log
 
 # Celery
 celerybeat-schedule

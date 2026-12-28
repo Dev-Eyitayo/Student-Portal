@@ -79,6 +79,7 @@ services:
     volumes:
       - ./config/keys:/app/config/keys:ro
       - ./var/storage:/app/var/storage
+      - ./var/logs:/app/var/logs
     mem_limit: 320m
     logging: *default-logging
     depends_on:
@@ -105,6 +106,7 @@ services:
     volumes:
       - ./config/keys:/app/config/keys:ro
       - ./var/storage:/app/var/storage
+      - ./var/logs:/app/var/logs
     mem_limit: 320m
     logging: *default-logging
     depends_on:
