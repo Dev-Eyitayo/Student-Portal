@@ -38,6 +38,14 @@ class Settings(BaseSettings):
     # Security
     SECRET_KEY: str = "default-insecure-dev-secret-key-change-in-production-1234567890"
     ALGORITHM: str = "HS256"
+    JWT_KEY_ID: str = "olive-key-1"
+    JWT_PRIVATE_KEY: str | None = None
+    JWT_PUBLIC_KEY: str | None = None
+    JWT_PREVIOUS_KEY_ID: str | None = None
+    JWT_PREVIOUS_PUBLIC_KEY: str | None = None
+    MFA_ENCRYPTION_KEY: str | None = None
+    CURRENT_TERMS_VERSION: str = "2026-12-27"
+    CURRENT_PRIVACY_VERSION: str = "2026-12-27"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 15
     REFRESH_TOKEN_EXPIRE_DAYS: int = 7
     PASSWORD_RESET_TOKEN_EXPIRE_MINUTES: int = 20
@@ -116,6 +124,8 @@ class Settings(BaseSettings):
     DEFAULT_FROM_EMAIL: str = "records@olivet.edu.ng"
     MAIL_API_KEY: str | None = None
     MAIL_DOMAIN: str | None = None
+    SENVIOK_WEBHOOK_SECRET: str | None = None
+    RESULT_EMAIL_DISPATCH_ENABLED: bool = False
 
     # Logging
     LOG_LEVEL: str = "INFO"
@@ -172,11 +182,30 @@ class Settings(BaseSettings):
         if not self.CELERY_RESULT_BACKEND:
             self.CELERY_RESULT_BACKEND = self.REDIS_BROKER_URL
 
-        # Enforce non-default secret key outside development and testing
+        # Normalize and validate JWT algorithm
+        self.ALGORITHM = self.ALGORITHM.strip().upper()
+        if self.ALGORITHM not in {"HS256", "RS256"}:
+            raise ValueError("ALGORITHM must be either 'HS256' or 'RS256'.")
+
+        # Normalize escaped newlines in PEM keys passed via environment variables
+        if self.JWT_PRIVATE_KEY:
+            self.JWT_PRIVATE_KEY = self.JWT_PRIVATE_KEY.replace("\\n", "\n")
+        if self.JWT_PUBLIC_KEY:
+            self.JWT_PUBLIC_KEY = self.JWT_PUBLIC_KEY.replace("\\n", "\n")
+        if self.JWT_PREVIOUS_PUBLIC_KEY:
+            self.JWT_PREVIOUS_PUBLIC_KEY = self.JWT_PREVIOUS_PUBLIC_KEY.replace("\\n", "\n")
+
+        # Enforce non-default secret key and RS256 keys outside development and testing
         if self.ENVIRONMENT not in ("development", "testing", "test"):
             if "default-insecure" in self.SECRET_KEY:
                 raise ValueError(
                     "SECRET_KEY must be configured with a secure high-entropy key in production."
+                )
+            if self.ALGORITHM.upper() == "RS256" and (
+                not self.JWT_PRIVATE_KEY or not self.JWT_PUBLIC_KEY
+            ):
+                raise ValueError(
+                    "JWT_PRIVATE_KEY and JWT_PUBLIC_KEY must be configured when ALGORITHM='RS256' in production."
                 )
 
         # Normalize and validate logging settings

@@ -44,9 +44,17 @@ celery_app.conf.update(
         "app.modules.identity.tasks.send_password_reset_email": {"queue": "notifications"},
         "app.modules.identity.tasks.send_password_changed_alert_email": {"queue": "notifications"},
         "app.modules.distribution.tasks.send_term_result_notifications": {"queue": "notifications"},
+        "app.modules.distribution.tasks.execute_result_email_schedule": {"queue": "notifications"},
+        "app.modules.distribution.tasks.dispatch_due_result_email_schedules": {"queue": "default"},
         "app.modules.students.tasks.process_student_bulk_import": {"queue": "bulk_imports"},
         "app.modules.timetable.tasks.generate_timetable_task": {"queue": "default"},
         "app.modules.academic_structure.tasks.promote_class_group_task": {"queue": "default"},
+    },
+    beat_schedule={
+        "dispatch-due-result-email-schedules": {
+            "task": "app.modules.distribution.tasks.dispatch_due_result_email_schedules",
+            "schedule": 60.0,
+        },
     },
 )
 

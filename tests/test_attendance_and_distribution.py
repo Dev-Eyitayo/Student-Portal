@@ -116,7 +116,11 @@ async def test_senviok_mail_client_payload_and_headers(monkeypatch: pytest.Monke
 @pytest.mark.asyncio
 async def test_attendance_marking_summary_and_report_card_verification_lifecycle(
     seed_permissions_fixture,
+    monkeypatch,
 ):
+    from app.core.config import get_settings
+
+    monkeypatch.setattr(get_settings(), "RESULT_EMAIL_DISPATCH_ENABLED", True)
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
         suffix = uuid.uuid4().hex[:6]
@@ -357,7 +361,7 @@ async def test_attendance_marking_summary_and_report_card_verification_lifecycle
 
         pub_resp = await client.post(
             "/api/v1/publication/publish-term",
-            json={"academic_term_id": term_id},
+            json={"academic_term_id": term_id, "include_result_links": True},
             headers=headers,
         )
         assert pub_resp.status_code == 202, pub_resp.text

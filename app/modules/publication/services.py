@@ -3,7 +3,7 @@ from hashlib import sha256
 from secrets import token_urlsafe
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import func, insert, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -87,11 +87,16 @@ async def publish_term(
             "This term's report cards are already published and cannot be published again."
         )
 
-    results_stmt = select(SubjectResult).where(
-        SubjectResult.school_id == school_id,
-        SubjectResult.academic_term_id == term.id,
-    )
-    subject_results = (await db.execute(results_stmt)).scalars().all()
+    subject_results_count = (
+        await db.execute(
+            select(func.count())
+            .select_from(SubjectResult)
+            .where(
+                SubjectResult.school_id == school_id,
+                SubjectResult.academic_term_id == term.id,
+            )
+        )
+    ).scalar_one()
 
     summaries_stmt = select(AttendanceSummary).where(
         AttendanceSummary.school_id == school_id,
@@ -117,61 +122,85 @@ async def publish_term(
     published_at = datetime.now(UTC)
     expires_at = published_at + timedelta(days=TOKEN_TTL_DAYS)
     result_links: list[ResultLinkResponse] = []
+    card_refs = [(card.id, card.student_enrollment_id) for card in cards]
 
-    for result in subject_results:
-        result.frozen_config_snapshot = snapshot
-        result.status = "PUBLISHED"
+    # Flush attendance summary updates first, then bulk-update SubjectResult and TermReportCard
+    await db.flush()
+    await db.execute(
+        update(SubjectResult)
+        .where(
+            SubjectResult.school_id == school_id,
+            SubjectResult.academic_term_id == term.id,
+        )
+        .values(status="PUBLISHED", frozen_config_snapshot=snapshot)
+        .execution_options(synchronize_session=False)
+    )
+    await db.execute(
+        update(TermReportCard)
+        .where(
+            TermReportCard.school_id == school_id,
+            TermReportCard.academic_term_id == term.id,
+        )
+        .values(
+            publication_status="PUBLISHED",
+            published_at=published_at,
+            frozen_config_snapshot=snapshot,
+        )
+        .execution_options(synchronize_session=False)
+    )
 
-    from app.modules.academic_structure.models import ClassGroup
-    from app.modules.students.models import Student, StudentEnrollment
+    if req.include_result_links:
+        from app.modules.academic_structure.models import ClassGroup
+        from app.modules.students.models import Student, StudentEnrollment
 
-    enrollment_ids = [card.student_enrollment_id for card in cards]
-    student_meta_map: dict[UUID, tuple[str, str, str, str | None]] = {}
-    if enrollment_ids:
-        meta_rows = (
-            await db.execute(
-                select(
-                    StudentEnrollment.id,
-                    Student.first_name,
-                    Student.last_name,
-                    Student.admission_number,
-                    ClassGroup.display_name,
-                    Student.guardian_email,
+        enrollment_ids = [enr_id for _, enr_id in card_refs]
+        student_meta_map: dict[UUID, tuple[str, str, str, str | None]] = {}
+        if enrollment_ids:
+            meta_rows = (
+                await db.execute(
+                    select(
+                        StudentEnrollment.id,
+                        Student.first_name,
+                        Student.last_name,
+                        Student.admission_number,
+                        ClassGroup.display_name,
+                        Student.guardian_email,
+                    )
+                    .join(Student, Student.id == StudentEnrollment.student_id)
+                    .join(ClassGroup, ClassGroup.id == StudentEnrollment.class_group_id)
+                    .where(StudentEnrollment.id.in_(enrollment_ids))
                 )
-                .join(Student, Student.id == StudentEnrollment.student_id)
-                .join(ClassGroup, ClassGroup.id == StudentEnrollment.class_group_id)
-                .where(StudentEnrollment.id.in_(enrollment_ids))
-            )
-        ).all()
-        student_meta_map = {
-            eid: (f"{fn} {ln}".strip(), adm, cg_name, g_email)
-            for eid, fn, ln, adm, cg_name, g_email in meta_rows
-        }
+            ).all()
+            student_meta_map = {
+                eid: (f"{fn} {ln}".strip(), adm, cg_name, g_email)
+                for eid, fn, ln, adm, cg_name, g_email in meta_rows
+            }
 
-    for card in cards:
-        card.frozen_config_snapshot = snapshot
-        card.publication_status = "PUBLISHED"
-        card.published_at = published_at
-        plain_token = token_urlsafe(32)
-        token = ResultAccessToken(
-            school_id=school_id,
-            term_report_card_id=card.id,
-            token_hash=_hash_token(plain_token),
-            expires_at=expires_at,
-        )
-        db.add(token)
-        s_meta = student_meta_map.get(card.student_enrollment_id)
-        result_links.append(
-            ResultLinkResponse(
-                student_enrollment_id=card.student_enrollment_id,
-                student_name=s_meta[0] if s_meta else None,
-                admission_number=s_meta[1] if s_meta else None,
-                class_group_name=s_meta[2] if s_meta else None,
-                guardian_email=s_meta[3] if s_meta else None,
-                token=plain_token,
-                expires_at=expires_at,
+        token_rows: list[dict[str, object]] = []
+        for card_id, enr_id in card_refs:
+            plain_token = token_urlsafe(32)
+            token_rows.append(
+                {
+                    "school_id": school_id,
+                    "term_report_card_id": card_id,
+                    "token_hash": _hash_token(plain_token),
+                    "expires_at": expires_at,
+                }
             )
-        )
+            s_meta = student_meta_map.get(enr_id)
+            result_links.append(
+                ResultLinkResponse(
+                    student_enrollment_id=enr_id,
+                    student_name=s_meta[0] if s_meta else None,
+                    admission_number=s_meta[1] if s_meta else None,
+                    class_group_name=s_meta[2] if s_meta else None,
+                    guardian_email=s_meta[3] if s_meta else None,
+                    token=plain_token,
+                    expires_at=expires_at,
+                )
+            )
+        if token_rows:
+            await db.execute(insert(ResultAccessToken).values(token_rows))
 
     term.is_locked_for_scoring = True
     record_audit_log(
@@ -183,7 +212,7 @@ async def publish_term(
         diff_payload={
             "after": {
                 "report_cards_published": len(cards),
-                "subject_results_published": len(subject_results),
+                "subject_results_published": subject_results_count,
                 "result_tokens_generated": len(result_links),
             }
         },

@@ -2,7 +2,7 @@ from datetime import date
 from typing import Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Query, Request, status
+from fastapi import APIRouter, Depends, Query, Request, Response, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.dependencies import (
@@ -15,7 +15,7 @@ from app.core.dependencies import (
 from app.core.permissions import require_permission
 from app.core.security import get_client_ip
 from app.modules.common.schemas import SuccessResponse
-from app.modules.distribution import behavioral_services, services
+from app.modules.distribution import behavioral_services, scheduling_services, services
 from app.modules.distribution.schemas import (
     AutoFillCommentsRequest,
     AutoFillCommentsResponse,
@@ -33,6 +33,10 @@ from app.modules.distribution.schemas import (
     ReportCardListResponse,
     ReportCardRemarksResponse,
     ReportCardRemarksUpdateRequest,
+    ResultEmailScheduleCreateRequest,
+    ResultEmailScheduleOverviewResponse,
+    ResultEmailScheduleRescheduleRequest,
+    ResultEmailWebhookResponse,
     StudentTranscriptResponse,
     VerifiedReportCardResponse,
 )
@@ -42,6 +46,7 @@ results_router = APIRouter(prefix="/results", tags=["Result Verification & Deliv
 publication_distribution_router = APIRouter(
     prefix="/publication", tags=["Result Publication & Distribution"]
 )
+webhooks_router = APIRouter(prefix="/webhooks", tags=["Email Webhooks"])
 
 
 def _client_ip(request: Request) -> str | None:
@@ -210,6 +215,7 @@ async def notify_term_results(
     _: bool = Depends(require_permission("reports:publish")),
     db: AsyncSession = Depends(get_tenant_db),
 ):
+    scheduling_services.ensure_result_email_dispatch_enabled()
     result = await services.queue_term_result_notifications(
         db,
         require_school_id(current_user),
@@ -298,3 +304,148 @@ async def auto_fill_behavioral_comments(
         build_audit_context(request, current_user),
     )
     return SuccessResponse[AutoFillCommentsResponse](data=data)
+
+
+@publication_distribution_router.get(
+    "/result-email-schedules",
+    response_model=SuccessResponse[ResultEmailScheduleOverviewResponse],
+)
+async def get_result_email_schedules(
+    academic_term_id: UUID = Query(...),
+    current_user: User = Depends(get_current_authenticated_user),
+    _: bool = Depends(require_permission("reports:publish")),
+    db: AsyncSession = Depends(get_tenant_db),
+):
+    data = await scheduling_services.get_result_email_schedule_overview(
+        db, require_school_id(current_user), academic_term_id
+    )
+    return SuccessResponse[ResultEmailScheduleOverviewResponse](data=data)
+
+
+@publication_distribution_router.post(
+    "/result-email-schedules",
+    response_model=SuccessResponse[ResultEmailScheduleOverviewResponse],
+    status_code=status.HTTP_202_ACCEPTED,
+)
+async def create_result_email_schedule(
+    req: ResultEmailScheduleCreateRequest,
+    request: Request,
+    current_user: User = Depends(get_current_authenticated_user),
+    _: bool = Depends(require_permission("reports:publish")),
+    db: AsyncSession = Depends(get_tenant_db),
+):
+    data = await scheduling_services.create_result_email_schedule(
+        db,
+        require_school_id(current_user),
+        req,
+        current_user.id,
+        build_audit_context(request, current_user),
+    )
+    return SuccessResponse[ResultEmailScheduleOverviewResponse](data=data)
+
+
+@publication_distribution_router.patch(
+    "/result-email-schedules/{schedule_id}",
+    response_model=SuccessResponse[ResultEmailScheduleOverviewResponse],
+)
+async def reschedule_result_email_schedule(
+    schedule_id: UUID,
+    req: ResultEmailScheduleRescheduleRequest,
+    request: Request,
+    current_user: User = Depends(get_current_authenticated_user),
+    _: bool = Depends(require_permission("reports:publish")),
+    db: AsyncSession = Depends(get_tenant_db),
+):
+    data = await scheduling_services.reschedule_result_email_schedule(
+        db,
+        require_school_id(current_user),
+        schedule_id,
+        req.scheduled_for,
+        build_audit_context(request, current_user),
+    )
+    return SuccessResponse[ResultEmailScheduleOverviewResponse](data=data)
+
+
+@publication_distribution_router.delete(
+    "/result-email-schedules/{schedule_id}",
+    response_model=SuccessResponse[ResultEmailScheduleOverviewResponse],
+)
+async def cancel_result_email_schedule(
+    schedule_id: UUID,
+    request: Request,
+    current_user: User = Depends(get_current_authenticated_user),
+    _: bool = Depends(require_permission("reports:publish")),
+    db: AsyncSession = Depends(get_tenant_db),
+):
+    data = await scheduling_services.cancel_result_email_schedule(
+        db,
+        require_school_id(current_user),
+        schedule_id,
+        build_audit_context(request, current_user),
+    )
+    return SuccessResponse[ResultEmailScheduleOverviewResponse](data=data)
+
+
+@publication_distribution_router.post(
+    "/result-email-schedules/{schedule_id}/send-now",
+    response_model=SuccessResponse[ResultEmailScheduleOverviewResponse],
+    status_code=status.HTTP_202_ACCEPTED,
+)
+async def send_now_result_email_schedule(
+    schedule_id: UUID,
+    request: Request,
+    current_user: User = Depends(get_current_authenticated_user),
+    _: bool = Depends(require_permission("reports:publish")),
+    db: AsyncSession = Depends(get_tenant_db),
+):
+    data = await scheduling_services.send_now_result_email_schedule(
+        db,
+        require_school_id(current_user),
+        schedule_id,
+        build_audit_context(request, current_user),
+    )
+    return SuccessResponse[ResultEmailScheduleOverviewResponse](data=data)
+
+
+@publication_distribution_router.post("/result-links-export")
+async def export_result_links_csv_route(
+    request: Request,
+    academic_term_id: UUID = Query(...),
+    current_user: User = Depends(get_current_authenticated_user),
+    _: bool = Depends(require_permission("reports:publish")),
+    db: AsyncSession = Depends(get_tenant_db),
+):
+    filename, csv_bytes = await scheduling_services.export_result_links_csv(
+        db,
+        require_school_id(current_user),
+        academic_term_id,
+        build_audit_context(request, current_user),
+    )
+    return Response(
+        content=csv_bytes,
+        media_type="text/csv; charset=utf-8",
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "Cache-Control": "no-store",
+        },
+    )
+
+
+@webhooks_router.post(
+    "/senviok",
+    response_model=SuccessResponse[ResultEmailWebhookResponse],
+)
+async def receive_senviok_webhook(
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+):
+    raw_body = await request.body()
+    updated, event_name = await scheduling_services.process_senviok_webhook_event(
+        db,
+        raw_body=raw_body,
+        signature_header=request.headers.get("svk-signature"),
+        event_id=request.headers.get("svk-event-id"),
+    )
+    return SuccessResponse[ResultEmailWebhookResponse](
+        data=ResultEmailWebhookResponse(received=True, updated=updated, event=event_name)
+    )

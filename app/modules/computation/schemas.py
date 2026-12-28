@@ -84,6 +84,7 @@ class CalculateTermResponse(BaseModel):
 
 class PublishTermRequest(BaseModel):
     academic_term_id: UUID
+    include_result_links: bool = False
 
 
 class ResultLinkResponse(BaseModel):

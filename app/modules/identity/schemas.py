@@ -43,16 +43,52 @@ class SchoolSector(StrEnum):
 
 
 class TokenResponse(BaseModel):
-    access_token: str
-    refresh_token: str
+    access_token: str = ""
+    refresh_token: str = ""
     token_type: str = "bearer"
-    expires_in: int
+    expires_in: int = 0
+    mfa_required: bool = False
+    mfa_token: str | None = None
 
 
 class LoginRequest(BaseModel):
     email: EmailStr
     password: str = Field(..., min_length=1)
     remember_me: bool = False
+    accept_terms: bool = False
+    terms_version: str | None = Field(default=None, max_length=32)
+    privacy_version: str | None = Field(default=None, max_length=32)
+
+
+class MfaSetupResponse(BaseModel):
+    secret: str
+    otpauth_uri: str
+
+
+class MfaVerifySetupRequest(BaseModel):
+    code: str = Field(..., min_length=6, max_length=16)
+
+
+class MfaVerifySetupResponse(BaseModel):
+    is_mfa_enabled: bool
+    recovery_codes: list[str]
+
+
+class MfaDisableRequest(BaseModel):
+    password: str = Field(..., min_length=1)
+    code: str = Field(..., min_length=6, max_length=16)
+
+
+class MfaChallengeRequest(BaseModel):
+    mfa_token: str = Field(..., min_length=1)
+    code: str = Field(..., min_length=6, max_length=16)
+    remember_me: bool = False
+
+
+class SchoolArchiveExportResponse(BaseModel):
+    status: str
+    message: str
+    recipient_email: EmailStr
 
 
 class RefreshTokenRequest(BaseModel):
@@ -91,6 +127,9 @@ class UserResponse(BaseModel):
     is_active: bool
     email_verified_at: datetime | None = None
     is_mfa_enabled: bool
+    terms_accepted_at: datetime | None = None
+    terms_version: str | None = None
+    privacy_version: str | None = None
     staff_profile: StaffProfileResponse | None = None
 
 
@@ -121,6 +160,9 @@ class MeResponse(BaseModel):
     is_active: bool
     email_verified_at: datetime | None = None
     is_mfa_enabled: bool
+    terms_accepted_at: datetime | None = None
+    terms_version: str | None = None
+    privacy_version: str | None = None
     staff_profile: StaffProfileResponse | None = None
     permissions: list[str] = Field(default_factory=list)
     assigned_class_groups: list[AssignedClassGroupSummary] = Field(default_factory=list)
@@ -161,6 +203,9 @@ class AcceptInvitationRequest(BaseModel):
     invitation_token: str
     password: str = Field(..., min_length=8)
     confirm_password: str
+    accept_terms: bool = False
+    terms_version: str | None = Field(default=None, max_length=32)
+    privacy_version: str | None = Field(default=None, max_length=32)
 
     @model_validator(mode="after")
     def passwords_match(self) -> "AcceptInvitationRequest":
@@ -222,6 +267,9 @@ class SchoolCreateRequest(BaseModel):
     admin_password: str = Field(..., min_length=8)
     school_type: SchoolType = SchoolType.SECONDARY
     school_sector: SchoolSector = SchoolSector.PRIVATE
+    accept_terms: bool = False
+    terms_version: str | None = Field(default=None, max_length=32)
+    privacy_version: str | None = Field(default=None, max_length=32)
 
 
 class SchoolResponse(BaseModel):

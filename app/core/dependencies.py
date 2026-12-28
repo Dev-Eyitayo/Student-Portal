@@ -35,7 +35,7 @@ async def get_current_authenticated_user(
 ) -> User:
     try:
         payload = decode_access_token(token)
-        if payload.get("type") in {"refresh", "invitation"}:
+        if payload.get("type") not in {None, "access"}:
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="Your sign-in token is invalid. Please sign in again.",
@@ -66,7 +66,7 @@ async def get_current_authenticated_user(
     stmt = (
         select(User)
         .options(selectinload(User.staff_profile), selectinload(User.school))
-        .where(User.id == user_id, User.is_active.is_(True))
+        .where(User.id == user_id, User.is_active.is_(True), User.deleted_at.is_(None))
     )
     result = await session.execute(stmt)
     user = result.scalar_one_or_none()

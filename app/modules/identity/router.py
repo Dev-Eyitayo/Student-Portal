@@ -35,7 +35,8 @@ from app.core.dependencies import (
 from app.core.permissions import require_permission, user_has_permission
 from app.core.redis import get_redis
 from app.core.security import decode_access_token, get_client_ip, revoke_access_token
-from app.modules.audit.services import AuditContext
+from app.core.storage import storage_service
+from app.modules.audit.services import AuditContext, record_audit_log
 from app.modules.common.models import generate_uuid7
 from app.modules.common.schemas import MessageResponse, SuccessResponse
 from app.modules.identity import services
@@ -53,6 +54,11 @@ from app.modules.identity.schemas import (
     LogoutRequest,
     MeResponse,
     MeUpdateRequest,
+    MfaChallengeRequest,
+    MfaDisableRequest,
+    MfaSetupResponse,
+    MfaVerifySetupRequest,
+    MfaVerifySetupResponse,
     OnboardingTemplateResponse,
     PermissionCatalogItemResponse,
     PermissionGrantRequest,
@@ -61,6 +67,7 @@ from app.modules.identity.schemas import (
     ResetPasswordRequest,
     ResetPasswordVerifyResponse,
     RolePermissionsResponse,
+    SchoolArchiveExportResponse,
     SchoolConfigurationResponse,
     SchoolConfigurationUpdateRequest,
     SchoolCreateRequest,
@@ -86,6 +93,7 @@ from app.modules.identity.schemas import (
 from app.modules.identity.tasks import (
     STAGING_KEY,
     STAGING_TTL_SECONDS,
+    export_school_archive_task,
     process_staff_bulk_import,
 )
 from app.modules.subjects import services as subjects_services
@@ -339,16 +347,101 @@ async def login(
     db: AsyncSession = Depends(get_db),
 ):
     """
-    Authenticates user credentials and issues access and refresh tokens.
-    Access tokens contain a unique UUIDv7 jti for instant revocation.
-    The refresh token is also stored in an HTTP-only cookie.
+    Authenticates user credentials and issues access and refresh tokens,
+    or returns an MFA challenge token when optional TOTP MFA is enabled.
     """
-    user = await services.authenticate_user(
-        db, req.email, req.password, client_ip=_client_ip(request)
+    client_ip = _client_ip(request)
+    user = await services.authenticate_user(db, req.email, req.password, client_ip=client_ip)
+    await services.record_user_legal_acceptance(
+        db,
+        user,
+        accept_terms=req.accept_terms,
+        terms_version=req.terms_version,
+        privacy_version=req.privacy_version,
+        actor_ip=client_ip,
     )
+    if user.is_mfa_enabled:
+        return SuccessResponse[TokenResponse](
+            data=services.create_mfa_challenge_response(user, remember_me=req.remember_me)
+        )
     tokens = await services.create_tokens_for_user(user, remember_me=req.remember_me)
     _set_refresh_cookie(response, tokens.refresh_token, remember_me=req.remember_me)
     return SuccessResponse[TokenResponse](data=tokens)
+
+
+@router.post("/mfa/challenge", response_model=SuccessResponse[TokenResponse])
+async def mfa_challenge(
+    req: MfaChallengeRequest,
+    request: Request,
+    response: Response,
+    db: AsyncSession = Depends(get_db),
+):
+    """Completes two-factor sign-in using a 6-digit TOTP or recovery code."""
+    tokens, remember_me = await services.complete_mfa_login_challenge(
+        db,
+        mfa_token=req.mfa_token,
+        code=req.code,
+        remember_me=req.remember_me,
+        actor_ip=_client_ip(request),
+    )
+    _set_refresh_cookie(response, tokens.refresh_token, remember_me=remember_me)
+    return SuccessResponse[TokenResponse](data=tokens)
+
+
+@router.post("/mfa/setup", response_model=SuccessResponse[MfaSetupResponse])
+async def mfa_setup(
+    current_user: User = Depends(get_current_authenticated_user),
+):
+    """Starts optional TOTP authenticator setup for any signed-in user."""
+    secret, otpauth_uri = await services.setup_user_mfa(current_user)
+    return SuccessResponse[MfaSetupResponse](
+        data=MfaSetupResponse(secret=secret, otpauth_uri=otpauth_uri)
+    )
+
+
+@router.post("/mfa/verify-setup", response_model=SuccessResponse[MfaVerifySetupResponse])
+async def mfa_verify_setup(
+    req: MfaVerifySetupRequest,
+    request: Request,
+    current_user: User = Depends(get_current_authenticated_user),
+    db: AsyncSession = Depends(get_tenant_db),
+):
+    """Confirms TOTP setup with a 6-digit code and issues single-use recovery codes."""
+    recovery_codes = await services.verify_and_enable_user_mfa(
+        db,
+        current_user,
+        code=req.code,
+        audit=build_audit_context(request, current_user)
+        if current_user.school_id is not None
+        else None,
+    )
+    return SuccessResponse[MfaVerifySetupResponse](
+        data=MfaVerifySetupResponse(is_mfa_enabled=True, recovery_codes=recovery_codes)
+    )
+
+
+@router.post("/mfa/disable", response_model=SuccessResponse[MessageResponse])
+async def mfa_disable(
+    req: MfaDisableRequest,
+    request: Request,
+    current_user: User = Depends(get_current_authenticated_user),
+    db: AsyncSession = Depends(get_tenant_db),
+):
+    """Disables optional TOTP MFA after verifying password and current code."""
+    await services.disable_user_mfa(
+        db,
+        current_user,
+        password=req.password,
+        code=req.code,
+        audit=build_audit_context(request, current_user)
+        if current_user.school_id is not None
+        else None,
+    )
+    return SuccessResponse[MessageResponse](
+        data=MessageResponse(
+            message="Two-factor authentication has been disabled for your account."
+        )
+    )
 
 
 @router.post("/refresh", response_model=SuccessResponse[TokenResponse])
@@ -582,6 +675,9 @@ async def _build_me_response(db: AsyncSession, current_user: User) -> MeResponse
         is_active=current_user.is_active,
         email_verified_at=current_user.email_verified_at,
         is_mfa_enabled=current_user.is_mfa_enabled,
+        terms_accepted_at=current_user.terms_accepted_at,
+        terms_version=current_user.terms_version,
+        privacy_version=current_user.privacy_version,
         staff_profile=current_user.staff_profile,
         permissions=permissions,
         assigned_class_groups=assigned_class_groups,
@@ -1223,4 +1319,98 @@ async def delete_school_role(
     )
     return SuccessResponse[MessageResponse](
         data=MessageResponse(message="The custom role has been deleted.")
+    )
+
+
+@router.post(
+    "/schools/{school_id}/export-archive",
+    response_model=SuccessResponse[SchoolArchiveExportResponse],
+    status_code=status.HTTP_202_ACCEPTED,
+    dependencies=[Depends(require_permission("configuration:manage"))],
+)
+async def request_school_archive_export(
+    school_id: UUID,
+    request: Request,
+    current_user: User = Depends(get_current_authenticated_user),
+    db: AsyncSession = Depends(get_tenant_db),
+):
+    """
+    Queues a background job that compiles the school's institutional records
+    into a .zip archive and emails a 7-day download link to the requesting admin.
+    """
+    if school_id != require_school_id(current_user):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="We couldn't find this school's account. Please check that you're signed in to the right school.",
+        )
+
+    record_audit_log(
+        db,
+        build_audit_context(request, current_user),
+        action="SCHOOL_ARCHIVE_EXPORT_REQUESTED",
+        resource_type="School",
+        resource_id=school_id,
+        diff_payload={"recipient_email": current_user.email},
+    )
+    await db.commit()
+
+    recipient_name = f"{current_user.first_name} {current_user.last_name}".strip()
+    export_school_archive_task.delay(
+        str(school_id),
+        current_user.email,
+        recipient_name,
+    )
+    return SuccessResponse[SchoolArchiveExportResponse](
+        data=SchoolArchiveExportResponse(
+            status="queued",
+            recipient_email=current_user.email,
+            message=f"We're preparing your school data archive and will email a download link to {current_user.email} shortly.",
+        )
+    )
+
+
+@router.get("/schools/{school_id}/export-archive/download")
+async def download_school_archive_export(
+    school_id: UUID,
+    request: Request,
+    token: str = Query(..., description="Signed 7-day archive download token"),
+    db: AsyncSession = Depends(get_db),
+):
+    """Streams a previously generated school data archive .zip using its signed link."""
+    try:
+        payload = decode_access_token(token)
+    except Exception:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="This archive download link has expired or is invalid. Please request a new export from Settings.",
+        ) from None
+
+    if payload.get("type") != "archive_download" or payload.get("school_id") != str(school_id):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="This download link does not match your school.",
+        )
+
+    storage_path = str(payload.get("storage_path") or "")
+    content = await storage_service.read_school_export_archive(storage_path)
+    await services._scope_audit_to_school(db, school_id)
+    record_audit_log(
+        db,
+        AuditContext(
+            school_id=school_id,
+            actor_id=None,
+            actor_ip=_client_ip(request),
+        ),
+        action="SCHOOL_ARCHIVE_EXPORT_DOWNLOADED",
+        resource_type="School",
+        resource_id=school_id,
+        diff_payload={"storage_path": storage_path},
+    )
+    await db.commit()
+    return Response(
+        content=content,
+        media_type="application/zip",
+        headers={
+            "Content-Disposition": f'attachment; filename="olive-school-archive-{school_id}.zip"'
+        },
     )

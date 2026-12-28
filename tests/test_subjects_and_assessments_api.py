@@ -1284,7 +1284,7 @@ async def test_calculate_term_broadsheet_and_publish_term_lifecycle():
 
         publish_resp = await client.post(
             "/api/v1/publication/publish-term",
-            json={"academic_term_id": term_id},
+            json={"academic_term_id": term_id, "include_result_links": True},
             headers=admin_headers,
         )
         assert publish_resp.status_code == 202, publish_resp.text

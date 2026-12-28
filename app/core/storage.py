@@ -196,6 +196,85 @@ class StorageService:
             ) from exc
         return key
 
+    def save_school_export_archive_sync(
+        self,
+        *,
+        school_slug: str,
+        export_id: str,
+        content: bytes,
+    ) -> str:
+        safe_slug = "".join(char for char in school_slug.lower() if char.isalnum() or char in "-_")
+        if not safe_slug:
+            safe_slug = "school"
+        safe_export_id = "".join(char for char in export_id if char.isalnum() or char in "-_")
+        relative_path = Path("schools") / safe_slug / "exports" / f"{safe_export_id}.zip"
+        provider = self.settings.STORAGE_PROVIDER.lower()
+        if provider == "s3":
+            return self._upload_s3_sync(
+                key=relative_path.as_posix(),
+                content=content,
+                content_type="application/zip",
+            )
+        destination = Path(self.settings.STORAGE_LOCAL_DIR) / relative_path
+        self._write_bytes_sync(destination, content)
+        return relative_path.as_posix()
+
+    async def read_school_export_archive(self, storage_path: str) -> bytes:
+        path_obj = Path(storage_path)
+        if (
+            path_obj.is_absolute()
+            or ".." in path_obj.parts
+            or not storage_path.startswith("schools/")
+            or not storage_path.endswith(".zip")
+        ):
+            raise ValidationException("The archive download link is invalid.")
+        provider = self.settings.STORAGE_PROVIDER.lower()
+        if provider == "s3":
+            return await asyncio.to_thread(self._read_s3_sync, storage_path)
+        source = (Path(self.settings.STORAGE_LOCAL_DIR) / path_obj).resolve()
+        root = Path(self.settings.STORAGE_LOCAL_DIR).resolve()
+        if not source.is_relative_to(root) or not source.exists():
+            raise DomainException(
+                code="ARCHIVE_NOT_FOUND",
+                message="This archive export has expired or is no longer available. Please request a new export from Settings.",
+                status_code=404,
+            )
+        return await asyncio.to_thread(source.read_bytes)
+
+    def _read_s3_sync(self, key: str) -> bytes:
+        if not self.settings.S3_BUCKET:
+            raise DomainException(
+                code="STORAGE_NOT_CONFIGURED",
+                message="S3 storage bucket is not configured.",
+                status_code=503,
+            )
+        try:
+            import boto3  # type: ignore[import-untyped]
+            from botocore.exceptions import BotoCoreError, ClientError  # type: ignore[import-untyped]
+        except ImportError as exc:
+            raise DomainException(
+                code="STORAGE_NOT_CONFIGURED",
+                message="S3 storage requires boto3 to be installed.",
+                status_code=503,
+            ) from exc
+
+        client = boto3.client(
+            "s3",
+            region_name=self.settings.S3_REGION,
+            endpoint_url=self.settings.S3_ENDPOINT_URL,
+            aws_access_key_id=self.settings.AWS_ACCESS_KEY_ID,
+            aws_secret_access_key=self.settings.AWS_SECRET_ACCESS_KEY,
+        )
+        try:
+            obj = client.get_object(Bucket=self.settings.S3_BUCKET, Key=key)
+            return obj["Body"].read()
+        except (BotoCoreError, ClientError) as exc:
+            raise DomainException(
+                code="ARCHIVE_NOT_FOUND",
+                message="This archive export has expired or is no longer available. Please request a new export from Settings.",
+                status_code=404,
+            ) from exc
+
     async def _write_bytes(self, destination: Path, content: bytes) -> None:
         await asyncio.to_thread(self._write_bytes_sync, destination, content)
 

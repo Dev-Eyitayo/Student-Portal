@@ -334,6 +334,8 @@ class RelaxationSuggestion(BaseModel):
     description: str
     action_type: str | None = None
     action_payload: dict[str, Any] = Field(default_factory=dict)
+    affected_count: int = 1
+    affected_diagnostics: list[str] = Field(default_factory=list)
 
 
 class ApplyRelaxationRequest(BaseModel):
