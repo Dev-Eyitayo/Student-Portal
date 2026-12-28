@@ -1,5 +1,6 @@
 """School registration, setup, configuration, branding, and archive export routes."""
 
+import hmac
 import time
 from uuid import UUID
 
@@ -23,20 +24,29 @@ from app.core.dependencies import (
     require_school_id,
 )
 from app.core.permissions import require_permission
-from app.core.security import decode_access_token, get_client_ip
+from app.core.security import (
+    decode_access_token,
+    get_client_ip,
+    get_request_host,
+    is_trusted_proxy_ip,
+)
 from app.core.storage import storage_service
 from app.modules.audit.services import AuditContext, record_audit_log
-from app.modules.common.schemas import SuccessResponse
+from app.modules.common.schemas import MessageResponse, SuccessResponse
 from app.modules.identity import services
 from app.modules.identity.models import User
 from app.modules.identity.routers.helpers import _parse_json_or_multipart
 from app.modules.identity.schemas import (
     BrandingAssetType,
+    CustomDomainStatusResponse,
     OnboardingTemplateResponse,
     SchoolArchiveExportResponse,
     SchoolConfigurationResponse,
     SchoolConfigurationUpdateRequest,
     SchoolCreateRequest,
+    SchoolDomainCreateRequest,
+    SchoolDomainResponse,
+    SchoolPublicResolveResponse,
     SchoolResponse,
     SchoolSetupResponse,
     SchoolSetupUpdateRequest,
@@ -115,6 +125,29 @@ async def get_onboarding_templates():
     return SuccessResponse[list[OnboardingTemplateResponse]](
         data=services.get_onboarding_templates()
     )
+
+
+@router.get(
+    "/schools/resolve",
+    response_model=SuccessResponse[SchoolPublicResolveResponse],
+)
+async def resolve_school_portal(
+    request: Request,
+    slug: str | None = Query(default=None),
+    db: AsyncSession = Depends(get_db),
+):
+    """Publicly resolves school branding from a `?slug=` query parameter or request `Host`."""
+    resolved = await services.resolve_public_school(
+        db,
+        slug=slug,
+        host=get_request_host(request),
+    )
+    if resolved is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="We couldn't find that school portal. Please check the web address and try again.",
+        )
+    return SuccessResponse[SchoolPublicResolveResponse](data=resolved)
 
 
 @router.get(
@@ -316,3 +349,147 @@ async def download_school_archive_export(
             "Content-Disposition": f'attachment; filename="olive-school-archive-{school_id}.zip"'
         },
     )
+
+
+@router.get(
+    "/schools/{school_id}/domains",
+    response_model=SuccessResponse[CustomDomainStatusResponse],
+    dependencies=[Depends(require_permission("configuration:manage"))],
+)
+async def list_school_domains(
+    school_id: UUID,
+    current_user: User = Depends(get_current_authenticated_user),
+    db: AsyncSession = Depends(get_tenant_db),
+):
+    if school_id != require_school_id(current_user):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="We couldn't find this school's domain settings. Please check that you're signed in to the right school.",
+        )
+    return SuccessResponse[CustomDomainStatusResponse](
+        data=await services.list_school_domains(db, school_id)
+    )
+
+
+@router.post(
+    "/schools/{school_id}/domains",
+    response_model=SuccessResponse[SchoolDomainResponse],
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(require_permission("configuration:manage"))],
+)
+async def create_school_domain(
+    school_id: UUID,
+    req: SchoolDomainCreateRequest,
+    request: Request,
+    current_user: User = Depends(get_current_authenticated_user),
+    db: AsyncSession = Depends(get_tenant_db),
+):
+    if school_id != require_school_id(current_user):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="We couldn't find this school's domain settings. Please check that you're signed in to the right school.",
+        )
+    created = await services.add_school_domain(
+        db, school_id, req.domain, build_audit_context(request, current_user)
+    )
+    return SuccessResponse[SchoolDomainResponse](data=created)
+
+
+@router.post(
+    "/schools/{school_id}/domains/{domain_id}/verify",
+    response_model=SuccessResponse[SchoolDomainResponse],
+    dependencies=[Depends(require_permission("configuration:manage"))],
+)
+async def verify_school_domain(
+    school_id: UUID,
+    domain_id: UUID,
+    request: Request,
+    current_user: User = Depends(get_current_authenticated_user),
+    db: AsyncSession = Depends(get_tenant_db),
+):
+    if school_id != require_school_id(current_user):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="We couldn't find this school's domain settings. Please check that you're signed in to the right school.",
+        )
+    verified = await services.verify_school_domain(
+        db, school_id, domain_id, build_audit_context(request, current_user)
+    )
+    return SuccessResponse[SchoolDomainResponse](data=verified)
+
+
+@router.post(
+    "/schools/{school_id}/domains/{domain_id}/set-primary",
+    response_model=SuccessResponse[SchoolDomainResponse],
+    dependencies=[Depends(require_permission("configuration:manage"))],
+)
+async def set_primary_school_domain(
+    school_id: UUID,
+    domain_id: UUID,
+    request: Request,
+    current_user: User = Depends(get_current_authenticated_user),
+    db: AsyncSession = Depends(get_tenant_db),
+):
+    if school_id != require_school_id(current_user):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="We couldn't find this school's domain settings. Please check that you're signed in to the right school.",
+        )
+    updated = await services.set_primary_school_domain(
+        db, school_id, domain_id, build_audit_context(request, current_user)
+    )
+    return SuccessResponse[SchoolDomainResponse](data=updated)
+
+
+@router.delete(
+    "/schools/{school_id}/domains/{domain_id}",
+    response_model=SuccessResponse[MessageResponse],
+    dependencies=[Depends(require_permission("configuration:manage"))],
+)
+async def delete_school_domain(
+    school_id: UUID,
+    domain_id: UUID,
+    request: Request,
+    current_user: User = Depends(get_current_authenticated_user),
+    db: AsyncSession = Depends(get_tenant_db),
+):
+    if school_id != require_school_id(current_user):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="We couldn't find this school's domain settings. Please check that you're signed in to the right school.",
+        )
+    await services.delete_school_domain(
+        db, school_id, domain_id, build_audit_context(request, current_user)
+    )
+    return SuccessResponse[MessageResponse](data=MessageResponse(message="Custom domain removed."))
+
+
+@router.get("/domains/tls-check")
+async def check_tls_domain(
+    request: Request,
+    domain: str = Query(..., min_length=1, max_length=255),
+    secret: str | None = Query(default=None),
+    db: AsyncSession = Depends(get_db),
+):
+    """On-demand TLS allowlist endpoint for trusted reverse proxies (e.g. Caddy)."""
+    peer_ip = request.client.host if request.client else None
+    if not is_trusted_proxy_ip(peer_ip):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="This endpoint is only accessible from a trusted reverse proxy.",
+        )
+    if settings.TLS_ASK_SECRET:
+        provided_secret = request.headers.get("x-tls-ask-secret") or secret or ""
+        if not hmac.compare_digest(provided_secret, settings.TLS_ASK_SECRET):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Invalid TLS verification secret.",
+            )
+
+    allowed = await services.check_tls_domain(db, domain)
+    if not allowed:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Domain is not authorized for TLS.",
+        )
+    return {"allowed": True}

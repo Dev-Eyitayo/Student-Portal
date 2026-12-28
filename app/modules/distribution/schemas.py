@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 from typing import Literal
 from uuid import UUID
@@ -255,6 +255,46 @@ class BehavioralRatingItemIn(BaseModel):
     verbal_fluency: int | None = Field(None, ge=1, le=5)
     teacher_comment: str | None = Field(None, max_length=1000)
     principal_comment: str | None = Field(None, max_length=1000)
+
+
+class PortalStudentProfile(BaseModel):
+    student_id: UUID
+    student_name: str
+    admission_number: str
+    gender: str | None = None
+    date_of_birth: date
+    class_group_name: str | None = None
+    guardian_name: str | None = None
+    guardian_email: str | None = None
+    guardian_phone: str | None = None
+    school_slug: str
+    school_code: str
+    school_name: str
+    school_logo_url: str | None = None
+
+
+class PortalResultSummary(BaseModel):
+    report_card_id: UUID
+    academic_term_id: UUID
+    term_name: str
+    session_name: str
+    class_group_name: str
+    average_percentage: Decimal | None = None
+    position_in_class: int | None = None
+    class_size: int | None = None
+    promotion_decision: str | None = None
+    is_withheld: bool
+    withheld_reason: str | None = None
+    published_at: datetime | None = None
+
+
+class StudentPortalOverviewResponse(BaseModel):
+    student: PortalStudentProfile
+    total_outstanding: Decimal
+    prior_arrears_balance: Decimal
+    current_term_invoice_id: UUID | None = None
+    current_term_invoice_number: str | None = None
+    published_results: list[PortalResultSummary]
 
 
 class BehavioralRatingsBulkRequest(BaseModel):

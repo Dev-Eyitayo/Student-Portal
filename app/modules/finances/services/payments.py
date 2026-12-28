@@ -31,6 +31,7 @@ from app.modules.finances.models import (
     FeePayment,
     PaymentAllocation,
     StudentFeeInvoice,
+    StudentFeeItem,
     StudentFinanceAccount,
     StudentLedgerEntry,
 )
@@ -52,12 +53,47 @@ from app.modules.identity.models import School, User
 from app.modules.students.models import Student, StudentEnrollment
 
 
+def _allocate_items_on_invoice(
+    inv: StudentFeeInvoice,
+    alloc_amt: Decimal,
+    target_item_ids: set[UUID] | None,
+) -> None:
+    """Distributes an invoice allocation across ACTIVE line items, smallest remaining balance first."""
+    active_items = [
+        it
+        for it in inv.items
+        if it.status == "ACTIVE"
+        and it.deleted_at is None
+        and quantize_money(it.amount - it.paid_amount) > Decimal("0.00")
+    ]
+    if not active_items or alloc_amt <= Decimal("0.00"):
+        return
+
+    def _sort_key(it: StudentFeeItem) -> tuple[int, Decimal, datetime, UUID]:
+        is_selected = 0 if (target_item_ids and it.id in target_item_ids) else 1
+        item_balance = quantize_money(it.amount - it.paid_amount)
+        return (is_selected, item_balance, it.created_at, it.id)
+
+    active_items.sort(key=_sort_key)
+    left = alloc_amt
+    for it in active_items:
+        if left <= Decimal("0.00"):
+            break
+        item_balance = quantize_money(it.amount - it.paid_amount)
+        if item_balance <= Decimal("0.00"):
+            continue
+        pay_item = min(left, item_balance)
+        it.paid_amount = quantize_money(it.paid_amount + pay_item)
+        left = quantize_money(left - pay_item)
+
+
 async def _allocate_payment_fifo(
     db: AsyncSession,
     *,
     school_id: UUID,
     payment: FeePayment,
     target_invoice_id: UUID | None,
+    target_item_ids: list[UUID] | None = None,
     actor_id: UUID | None,
     paid_at: datetime,
     grace_days: int,
@@ -133,6 +169,11 @@ async def _allocate_payment_fifo(
             )
         )
         inv.amount_paid = quantize_money(inv.amount_paid + alloc_amt)
+        _allocate_items_on_invoice(
+            inv,
+            alloc_amt,
+            set(target_item_ids) if target_item_ids else None,
+        )
         _recalculate_invoice_totals(inv)
         remaining = quantize_money(remaining - alloc_amt)
 
@@ -317,6 +358,25 @@ async def void_payment(
                 inv.amount_paid = max(
                     Decimal("0.00"), quantize_money(inv.amount_paid - alloc.allocated_amount)
                 )
+                # Reverse item-level paid_amount so future allocations stay accurate
+                rev_left = quantize_money(alloc.allocated_amount)
+                paid_items = sorted(
+                    [
+                        it
+                        for it in inv.items
+                        if it.status == "ACTIVE"
+                        and it.deleted_at is None
+                        and it.paid_amount > Decimal("0.00")
+                    ],
+                    key=lambda it: (it.paid_amount, it.created_at),
+                    reverse=True,
+                )
+                for it in paid_items:
+                    if rev_left <= Decimal("0.00"):
+                        break
+                    dec = min(rev_left, it.paid_amount)
+                    it.paid_amount = quantize_money(it.paid_amount - dec)
+                    rev_left = quantize_money(rev_left - dec)
                 _recalculate_invoice_totals(inv)
 
     payment.status = "REVERSED"

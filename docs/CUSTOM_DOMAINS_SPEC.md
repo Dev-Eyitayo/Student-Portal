@@ -1,124 +1,50 @@
-# Custom Domains Architecture & Implementation Spec
+# Multi-Domain & School Portal Links Architecture
 
-**Status:** Planned (Post-Pilot)  
-**Related Schema:** `CustomDomainStatusResponse` in `app/modules/identity/schemas.py`
+**Status:** Live  
+**Related Models & Endpoints:**
+- `SchoolDomain` (`school_domains` table) in `app/modules/identity/models.py`
+- `CustomDomainStatusResponse` & `SchoolPublicResolveResponse` in `app/modules/identity/schemas.py`
+- `/api/v1/identity/schools/resolve`, `/api/v1/identity/schools/{school_id}/domains*`, `/api/v1/identity/domains/tls-check`
 
 ---
 
 ## 1. Overview
 
-By default, all schools can sign in on the shared platform domain (e.g. `app.olivetrecords.com` or `portal.obhsoyo.com`). When a school purchases its own domain (e.g. `portal.ambassadors.com` or `ambassadors.com`), the platform should:
+Olive supports three ways to reach a school's branded portals (Staff Sign-in, Accept Invite, School Fee Payment, and Report Card Verification):
 
-1. Serve the same Cloudflare Pages frontend build on that domain.
-2. Display the school's own name and logo on `/login` before sign-in.
-3. Prevent users belonging to other schools from signing in through that school's custom domain.
-4. Generate invite, password-reset, and result-verification links using that school's custom domain.
-
----
-
-## 2. Database & Model Changes
-
-### `schools` Table (`app/modules/identity/models.py`)
-Add an optional, uniquely indexed column:
-
-```python
-custom_domain: Mapped[str | None] = mapped_column(String(255), nullable=True)
-```
-
-With a partial unique index on lowercased non-null values:
-
-```sql
-CREATE UNIQUE INDEX uq_schools_custom_domain_active
-ON schools (lower(custom_domain))
-WHERE custom_domain IS NOT NULL;
-```
-
-**Normalization rules:**
-- Strip scheme (`https://`, `http://`), paths, trailing slashes, and port numbers.
-- Lowercase and trim whitespace (e.g. `Portal.Ambassadors.com/` → `portal.ambassadors.com`).
-- Reject `localhost`, `127.0.0.1`, and the shared platform domain(s).
-
-### Schemas (`app/modules/identity/schemas.py`)
-- Add `custom_domain: str | None` to `SchoolResponse` and `SchoolProfileUpdateRequest` (restricted to `SUPER_ADMIN` or verified domain setup).
-- Update `CustomDomainStatusResponse` to return:
-  - `enabled`: `bool(school.custom_domain)`
-  - `status`: `"ACTIVE"` when configured, otherwise `"PLANNED_POST_PILOT"`
-  - `domain`: `school.custom_domain`
+1. **Path-based school links (works immediately on any host):**
+   - `/s/<code-or-slug>/login`
+   - `/s/<code-or-slug>/accept-invite`
+   - `/s/<code-or-slug>/pay`
+   - `/s/<code-or-slug>/results/verify`
+2. **Optional platform subdomains (when `PLATFORM_ROOT_DOMAIN` is configured):**
+   - `https://<code-or-slug>.<PLATFORM_ROOT_DOMAIN>/login`, `/pay`, `/results/verify`
+   - `/` on any school subdomain or custom domain redirects `302` to `/login`.
+3. **Self-serve verified custom domains (e.g. `portal.yourschool.com.ng`):**
+   - Managed from **Settings → School Profile → Custom Portal Domain**.
+   - Verified via DNS `TXT` (`_olive-verify.<domain>`) + `CNAME` (with `/.well-known/olive-domain-check` fallback for proxied CDNs like Cloudflare).
+   - Provisioned with automatic HTTPS via Caddy `on_demand_tls` gated by `GET /api/v1/identity/domains/tls-check`.
 
 ---
 
-## 3. Domain-Locked Login (`POST /api/v1/identity/login`)
+## 2. Database & Isolation
 
-Without domain binding, `POST /api/v1/identity/login` authenticates by `email` alone, meaning a user from School B could log into School B while visiting `ambassadors.com`.
-
-### Login Enforcement Flow
-1. Extract the request origin hostname from the `Origin` header (falling back to `Referer` hostname).
-2. Ignore `localhost`, `127.0.0.1`, and configured shared platform domains (`APP_FRONTEND_DOMAINS`).
-3. Look up `SELECT id, name FROM schools WHERE lower(custom_domain) = :host AND is_active = true`.
-4. If a school is matched (`domain_school`) and `user.school_id != domain_school.id`:
-   - Reject with `403 Forbidden`:
-     > `"This portal belongs to {domain_school.name}. Please sign in at your school's portal."`
-5. If no `custom_domain` matches (shared platform domain or local dev), allow login for any active school as usual.
-
-> **Security note:** Domain binding is an **additional** UX/access boundary. Tenant isolation continues to be enforced by RS256 JWT `school_id` claims and PostgreSQL Row-Level Security (`SET LOCAL app.current_school_id`).
+- **`school_domains` table** (PostgreSQL RLS enabled & forced):
+  - Partial unique index `uq_school_domains_active_domain` on `(domain) WHERE deleted_at IS NULL`.
+  - Partial unique index `uq_school_domains_primary_per_school` on `(school_id) WHERE deleted_at IS NULL AND is_primary IS TRUE`.
+  - Deleting a primary domain automatically promotes the oldest remaining verified domain.
+- **Slug & `official_code` rules:**
+  - `School.slug` is immutable after creation (`3–63` lowercase `a-z0-9-`), and both `slug` and `official_code` reject reserved infrastructure names (`api`, `api-*`, `*-api`, `www`, `admin`, `app`, `pay`, `login`, `results`, etc.).
+  - Public portal resolution accepts either `slug` or `official_code` case-insensitively.
+- **Cross-school isolation:**
+  - `POST /api/v1/identity/login`, `POST /api/v1/identity/mfa/challenge`, and `get_current_authenticated_user` verify that the user belongs to the portal's school (rejecting `SUPER_ADMIN` and cross-school logins/tokens with `403`).
+  - Public payment lookup, checkout initialization, `callback_url` origin validation, and result token verification enforce school boundaries.
 
 ---
 
-## 4. Pre-Login Branding Endpoint
+## 3. Production Deployment (Vercel/Cloudflare Frontend + Docker/Caddy Backend)
 
-Add an unauthenticated read-only endpoint:
-
-```http
-GET /api/v1/identity/schools/by-domain?domain=portal.ambassadors.com
-```
-
-**Response (`200 OK`):**
-- When matched to an active school:
-  ```json
-  {
-    "success": true,
-    "data": {
-      "school_id": "...",
-      "name": "Ambassadors College",
-      "official_code": "AMB-OYO",
-      "school_type": "SECONDARY",
-      "logo_url": "https://files.yourdomain.com/..."
-    }
-  }
-  ```
-- When not matched (shared domain): `{"success": true, "data": null}`
-
-**Frontend (`/login`):**
-- On mount, query `by-domain` with `window.location.hostname`.
-- If `data` is non-null, render the school's logo and name on the login card instead of generic platform branding.
-
----
-
-## 5. Dynamic Email & Result Links
-
-Add a helper in `app/modules/identity/services.py`:
-
-```python
-def school_frontend_base_url(school: School | None, fallback_url: str) -> str:
-    if school and school.custom_domain:
-        return f"https://{school.custom_domain}"
-    return fallback_url.rstrip("/")
-```
-
-Use `school_frontend_base_url(...)` when generating:
-- Staff invitation links (`/accept-invite?token=...`)
-- Password reset links (`/reset-password?token=...`)
-- Parent/student result verification links (`/results/verify?token=...`)
-
----
-
-## 6. Dynamic CORS & Cloudflare Pages Setup
-
-### Backend CORS (`app/main.py`)
-- **Initial approach:** Add each school's custom domain (`https://portal.ambassadors.com`) to `CORS_ORIGINS` in `.env.prod`.
-- **Zero-restart approach:** Cache active `schools.custom_domain` values in Redis/memory (60s TTL) and validate `Origin` dynamically alongside `settings.CORS_ORIGINS`.
-
-### Cloudflare Pages
-1. In **Cloudflare Pages → Custom domains**, add `portal.ambassadors.com`.
-2. Have the school create a DNS `CNAME` record pointing `portal` → `<your-project>.pages.dev`.
-3. Cloudflare automatically provisions SSL/TLS for the custom domain (up to 100 custom domains per Pages project; use **Cloudflare for SaaS** if scaling beyond 100 schools).
+See `docker/Caddyfile` and `docker-compose.prod.yml`:
+- The frontend is deployed on Vercel or Cloudflare, which handles HTTPS termination for `/s/<code-or-slug>/...`, platform subdomains, and custom school domains.
+- The backend runs via Docker Compose (`api`, `worker`, `migrate`, `redis`, `caddy`), where `caddy` terminates HTTPS for `API_DOMAIN` (e.g. `api.<PLATFORM_ROOT_DOMAIN>`) and proxies to `api:8000`.
+- When proxying `/api/*` from Vercel/Cloudflare to `API_DOMAIN`, forward `X-Forwarded-Host` (with the proxy's IP/CIDR in `TRUSTED_PROXY_IPS`) or pass `school_slug` in requests so same-origin `/api/v1/...` cookies and tenant isolation work seamlessly.

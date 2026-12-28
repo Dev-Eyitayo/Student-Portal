@@ -6,7 +6,7 @@ from datetime import date
 from io import BytesIO
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Query, Request, status
+from fastapi import APIRouter, Depends, Query, Request, Response, status
 from fastapi.responses import StreamingResponse
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -610,6 +610,139 @@ async def get_payment_receipt(
     if not scope.unscoped:
         await _require_student_finances_scope(db, current_user, "finances:read", data.student_id)
     return SuccessResponse[PaymentReceiptResponse](data=data)
+
+
+@router.get("/payments/{payment_id}/receipt/pdf")
+async def download_payment_receipt_pdf(
+    payment_id: UUID,
+    current_user: User = Depends(get_current_authenticated_user),
+    db: AsyncSession = Depends(get_tenant_db),
+):
+    scope = await _require_finances_scope(db, current_user, "finances:read")
+    data = await services.get_payment_receipt(db, require_school_id(current_user), payment_id)
+    if not scope.unscoped:
+        await _require_student_finances_scope(db, current_user, "finances:read", data.student_id)
+    pdf_bytes = await services.build_payment_receipt_pdf(data)
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={
+            "Content-Disposition": f'attachment; filename="receipt-{data.receipt_number}.pdf"'
+        },
+    )
+
+
+@router.get("/invoices/{invoice_id}/statement/pdf")
+async def download_term_statement_pdf(
+    invoice_id: UUID,
+    current_user: User = Depends(get_current_authenticated_user),
+    db: AsyncSession = Depends(get_tenant_db),
+):
+    scope = await _require_finances_scope(db, current_user, "finances:read")
+    school_id = require_school_id(current_user)
+    from sqlalchemy.orm import selectinload
+
+    from app.modules.academic_structure.models import AcademicSession, AcademicTerm
+    from app.modules.finances.models import FeePayment, PaymentAllocation, StudentFeeInvoice
+    from app.modules.identity.models import School
+    from app.modules.students.models import Student
+
+    inv = (
+        await db.execute(
+            select(StudentFeeInvoice)
+            .options(selectinload(StudentFeeInvoice.items))
+            .where(
+                StudentFeeInvoice.id == invoice_id,
+                StudentFeeInvoice.school_id == school_id,
+                StudentFeeInvoice.deleted_at.is_(None),
+            )
+        )
+    ).scalar_one_or_none()
+    if inv is None:
+        from app.core.exceptions import ResourceNotFoundException
+
+        raise ResourceNotFoundException("Student invoice", str(invoice_id))
+    if not scope.unscoped:
+        await _require_student_finances_scope(db, current_user, "finances:read", inv.student_id)
+
+    school = await db.scalar(select(School).where(School.id == school_id))
+    student = await db.scalar(select(Student).where(Student.id == inv.student_id))
+    term = await db.scalar(select(AcademicTerm).where(AcademicTerm.id == inv.academic_term_id))
+
+    alloc_rows = (
+        await db.execute(
+            select(FeePayment, PaymentAllocation.allocated_amount)
+            .join(PaymentAllocation, PaymentAllocation.fee_payment_id == FeePayment.id)
+            .where(
+                PaymentAllocation.invoice_id == inv.id,
+                PaymentAllocation.status == "ACTIVE",
+                FeePayment.status == "SUCCEEDED",
+                FeePayment.deleted_at.is_(None),
+            )
+            .order_by(FeePayment.paid_at.asc())
+        )
+    ).all()
+
+    prior_rows = (
+        await db.execute(
+            select(StudentFeeInvoice, AcademicTerm, AcademicSession)
+            .join(AcademicTerm, StudentFeeInvoice.academic_term_id == AcademicTerm.id)
+            .join(AcademicSession, AcademicTerm.academic_session_id == AcademicSession.id)
+            .where(
+                StudentFeeInvoice.school_id == school_id,
+                StudentFeeInvoice.student_id == inv.student_id,
+                StudentFeeInvoice.id != inv.id,
+                StudentFeeInvoice.created_at < inv.created_at,
+                StudentFeeInvoice.balance_due > 0,
+                StudentFeeInvoice.status != "VOID",
+                StudentFeeInvoice.deleted_at.is_(None),
+            )
+            .order_by(StudentFeeInvoice.created_at.asc())
+        )
+    ).all()
+
+    from zoneinfo import ZoneInfo
+
+    lagos = ZoneInfo("Africa/Lagos")
+    pdf_bytes = await services.build_term_statement_pdf(
+        school_name=school.name if school else "School",
+        school_address=school.address if school else None,
+        school_logo_path=school.logo_storage_path if school else None,
+        student_name=f"{student.first_name} {student.last_name}".strip() if student else "Student",
+        admission_number=student.admission_number if student else "",
+        term_name=term.name if term else "Term",
+        invoice_number=inv.invoice_number,
+        total_due=inv.total_due,
+        amount_paid=inv.amount_paid,
+        balance_due=inv.balance_due,
+        items=[
+            (it.description, it.amount, it.paid_amount)
+            for it in inv.items
+            if it.status == "ACTIVE" and it.deleted_at is None
+        ],
+        payments=[
+            (
+                pmt.receipt_number or "RCP",
+                pmt.paid_at.astimezone(lagos).strftime("%d %b %Y"),
+                pmt.channel,
+                pmt.bank_reference or pmt.gateway_reference,
+                alloc_amt,
+            )
+            for pmt, alloc_amt in alloc_rows
+        ],
+        prior_arrears=[
+            (sess.name, pterm.name, pinv.invoice_number, pinv.balance_due)
+            for pinv, pterm, sess in prior_rows
+        ]
+        or None,
+    )
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={
+            "Content-Disposition": f'attachment; filename="term-receipt-{inv.invoice_number}.pdf"'
+        },
+    )
 
 
 @router.get(

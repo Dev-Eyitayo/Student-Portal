@@ -374,14 +374,17 @@ def _branding_response(school: School) -> SchoolBrandingResponse:
 
 
 async def get_school_setup(db: AsyncSession, school_id: UUID) -> SchoolSetupResponse:
+    from app.modules.identity.services.domains import list_school_domains
+
     school = await _get_school_for_setup(db, school_id)
     config = await get_school_configuration(db, school_id)
+    domain_status = await list_school_domains(db, school_id)
     return SchoolSetupResponse(
         school=SchoolResponse.model_validate(school),
         configuration=SchoolConfigurationResponse.model_validate(config),
         branding=_branding_response(school),
         structure_setup=await _structure_setup_status(db, school_id),
-        custom_domain={},
+        custom_domain=domain_status,
     )
 
 
@@ -449,12 +452,6 @@ async def update_school_setup(
             if school.school_sector != new_school_sector.value:
                 school.school_sector = new_school_sector.value
                 school_sector_changed = True
-        if profile.slug is not None:
-            normalized_slug = profile.slug.lower().strip()
-            await _ensure_profile_field_available(
-                db, school_id, School.slug, normalized_slug, "school web address"
-            )
-            school.slug = normalized_slug
         if profile.official_code is not None:
             normalized_code = profile.official_code.upper().strip()
             await _ensure_profile_field_available(

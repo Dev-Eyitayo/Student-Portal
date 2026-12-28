@@ -322,6 +322,7 @@ class StudentFeeItem(Base, TenantMixin, TimestampMixin):
         CheckConstraint("quantity >= 1", name="ck_sfitem_qty_pos"),
         CheckConstraint("unit_amount >= 0", name="ck_sfitem_unit_non_neg"),
         CheckConstraint("amount >= 0", name="ck_sfitem_amount_non_neg"),
+        CheckConstraint("paid_amount >= 0", name="ck_sfitem_paid_non_neg"),
         CheckConstraint(
             "source IN ('SCHEDULE', 'OPTIONAL_OPT_IN', 'MANUAL')", name="ck_sfitem_source"
         ),
@@ -342,6 +343,9 @@ class StudentFeeItem(Base, TenantMixin, TimestampMixin):
     quantity: Mapped[int] = mapped_column(SmallInteger, default=1, nullable=False)
     unit_amount: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
     amount: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
+    paid_amount: Mapped[Decimal] = mapped_column(
+        Numeric(12, 2), default=Decimal("0.00"), server_default="0.00", nullable=False
+    )
     is_optional: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     source: Mapped[str] = mapped_column(String(24), default="SCHEDULE", nullable=False)
     status: Mapped[str] = mapped_column(String(16), default="ACTIVE", nullable=False)
@@ -455,6 +459,7 @@ class FeePayment(Base, TenantMixin, TimestampMixin):
         ForeignKey("users.id", ondelete="SET NULL"), nullable=True
     )
     raw_gateway_payload: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+    target_item_ids: Mapped[list[str] | None] = mapped_column(JSONB, nullable=True)
     reversed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     reversed_by_id: Mapped[UUID | None] = mapped_column(
         ForeignKey("users.id", ondelete="SET NULL"), nullable=True

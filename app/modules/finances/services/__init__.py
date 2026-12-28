@@ -25,6 +25,10 @@ from app.modules.finances.services.payments import (
     record_manual_payment,
     void_payment,
 )
+from app.modules.finances.services.receipt_pdf import (
+    build_payment_receipt_pdf,
+    build_term_statement_pdf,
+)
 from app.modules.finances.services.reporting import (
     apply_overdue_penalties_for_school,
     export_debtors_csv,
@@ -52,6 +56,8 @@ __all__ = [
     "add_invoice_item",
     "apply_fee_schedule_to_students",
     "apply_overdue_penalties_for_school",
+    "build_payment_receipt_pdf",
+    "build_term_statement_pdf",
     "bulk_generate_term_invoices",
     "clone_fee_schedules",
     "create_anytime_fee",

@@ -152,6 +152,29 @@ async def update_report_card_remarks(
 
 
 @publication_distribution_router.get(
+    "/report-cards/{report_card_id}/pdf",
+)
+async def download_staff_report_card_pdf(
+    report_card_id: UUID,
+    current_user: User = Depends(get_current_authenticated_user),
+    db: AsyncSession = Depends(get_tenant_db),
+):
+    payload = await services.get_staff_report_card_payload(
+        db,
+        require_school_id(current_user),
+        report_card_id,
+        current_user,
+    )
+    pdf_bytes = await services.render_verified_report_card_pdf(payload)
+    safe_adm = payload.student.admission_number.replace("/", "-")
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'attachment; filename="report-card-{safe_adm}.pdf"'},
+    )
+
+
+@publication_distribution_router.get(
     "/students/{student_id}/transcript",
     response_model=SuccessResponse[StudentTranscriptResponse],
 )

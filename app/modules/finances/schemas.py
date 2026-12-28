@@ -229,6 +229,7 @@ class StudentFeeItemResponse(BaseModel):
     quantity: int
     unit_amount: Decimal
     amount: Decimal
+    paid_amount: Decimal = Decimal("0.00")
     is_optional: bool
     source: str
     status: str
@@ -392,6 +393,7 @@ class OnlineCheckoutInitializeRequest(BaseModel):
     callback_url: str | None = None
     payer_email: str | None = None
     target_invoice_id: UUID | None = None
+    selected_item_ids: list[UUID] | None = None
 
 
 class OnlineCheckoutInitializeResponse(BaseModel):
@@ -407,6 +409,7 @@ class OnlineCheckoutInitializeResponse(BaseModel):
 
 class PublicBillLookupRequest(BaseModel):
     school_code: str | None = None
+    school_slug: str | None = None
     admission_number: str | None = None
     date_of_birth: date | None = None
     token: str | None = None
@@ -439,6 +442,8 @@ class PublicCheckoutInitializeRequest(BaseModel):
     amount: Decimal = Field(..., gt=0)
     provider: str = Field("SANDBOX", min_length=2, max_length=32)
     callback_url: str | None = None
+    school_slug: str | None = None
+    selected_item_ids: list[UUID] | None = None
 
 
 class CheckoutTokenCreateResponse(BaseModel):

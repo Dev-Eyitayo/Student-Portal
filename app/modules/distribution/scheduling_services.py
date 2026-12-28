@@ -618,11 +618,19 @@ async def _execute_result_email_schedule_locked(
 
     app_url = settings.APP_URL.rstrip("/")
     frontend_url = settings.FRONTEND_APP_URL.rstrip("/")
+    from app.modules.identity.services.domains import get_school_public_base_url
+
+    school_base_url = await get_school_public_base_url(db, school)
+    verify_prefix = (
+        f"{school_base_url}/results/verify"
+        if school_base_url
+        else f"{frontend_url}/s/{school.slug}/results/verify"
+    )
     sent_count = 0
     failed_count = 0
 
     for delivery, plain_token, guardian_email, guardian_name, student_name in dispatch_items:
-        magic_link = f"{frontend_url}/results/verify?token={plain_token}"
+        magic_link = f"{verify_prefix}?token={plain_token}"
         subject, html = build_term_result_email(
             school_name=school.name,
             term_name=term.name,
@@ -886,6 +894,19 @@ async def export_result_links_csv(
     formatted_expiry = expires_local.strftime("%b %d, %Y, %I:%M %p %Z").replace(" 0", " ")
 
     frontend_url = settings.FRONTEND_APP_URL.rstrip("/")
+    from app.modules.identity.services.domains import get_school_public_base_url
+
+    school_row = (
+        await db.execute(select(School).where(School.id == school_id))
+    ).scalar_one_or_none()
+    school_base_url = await get_school_public_base_url(db, school_row) if school_row else None
+    verify_prefix = (
+        f"{school_base_url}/results/verify"
+        if school_base_url
+        else f"{frontend_url}/s/{school_row.slug}/results/verify"
+        if school_row
+        else f"{frontend_url}/results/verify"
+    )
     token_rows: list[dict[str, object]] = []
     csv_buf = io.StringIO()
     writer = csv.writer(csv_buf)
@@ -912,7 +933,7 @@ async def export_result_links_csv(
             }
         )
         full_name = " ".join(part for part in (fn, mn, ln) if part)
-        verify_url = f"{frontend_url}/results/verify?token={quote(plain_token, safe='')}"
+        verify_url = f"{verify_prefix}?token={quote(plain_token, safe='')}"
         writer.writerow(
             [
                 _safe_csv_cell(full_name),

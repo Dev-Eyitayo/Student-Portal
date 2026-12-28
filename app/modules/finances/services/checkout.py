@@ -9,11 +9,12 @@ from decimal import Decimal
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import func, select, text
+from sqlalchemy import func, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import reset_tenant_scope, set_tenant_scope
 from app.core.exceptions import (
+    DomainException,
     ResourceNotFoundException,
     ValidationException,
 )
@@ -131,6 +132,9 @@ async def initialize_online_checkout(
         gateway_reference=ref,
         paid_at=_now_utc(),
         recorded_by_id=audit.actor_id if audit else None,
+        target_item_ids=[str(uid) for uid in req.selected_item_ids]
+        if req.selected_item_ids
+        else None,
     )
     db.add(payment)
     await db.flush()
@@ -202,6 +206,9 @@ async def settle_online_payment(
         school_id=school_id,
         payment=payment,
         target_invoice_id=None,
+        target_item_ids=[UUID(x) for x in payment.target_item_ids]
+        if payment.target_item_ids
+        else None,
         actor_id=None,
         paid_at=payment.paid_at,
         grace_days=settings_row.default_grace_period_days,
@@ -236,20 +243,27 @@ async def create_payment_checkout_token(
             expires_at=expires_at,
         )
     )
+    school = await db.scalar(select(School).where(School.id == school_id))
     await db.commit()
+    pay_path = f"/s/{school.slug}/pay?token={raw_token}" if school else f"/pay?token={raw_token}"
     return {
         "token": raw_token,
-        "pay_path": f"/pay?token={raw_token}",
+        "pay_path": pay_path,
         "expires_at": expires_at,
     }
 
 
 async def public_lookup_student_bill(
-    db: AsyncSession, req: PublicBillLookupRequest
+    db: AsyncSession,
+    req: PublicBillLookupRequest,
+    *,
+    request_host: str | None = None,
 ) -> PublicBillResponse:
+    from app.modules.identity.services.domains import resolve_host_school_id
 
     tokens = set_tenant_scope(None, is_super_admin=True)
     try:
+        host_school_id, _ = await resolve_host_school_id(db, request_host)
         student: Student | None = None
         school: School | None = None
         issued_token: str | None = req.token
@@ -274,7 +288,20 @@ async def public_lookup_student_bill(
                     Student.status == "ACTIVE",
                 )
             )
-            school = await db.scalar(select(School).where(School.id == tok.school_id))
+            school = await db.scalar(
+                select(School).where(
+                    School.id == tok.school_id,
+                    School.is_active.is_(True),
+                    School.deleted_at.is_(None),
+                )
+            )
+            if school is not None:
+                if host_school_id is not None and host_school_id != school.id:
+                    raise ResourceNotFoundException("Student bill", "lookup")
+                if req.school_slug and req.school_slug.strip():
+                    clean_slug = req.school_slug.strip().lower()
+                    if clean_slug not in {school.slug.lower(), school.official_code.lower()}:
+                        raise ResourceNotFoundException("Student bill", "lookup")
         else:
             if not req.admission_number or not req.date_of_birth:
                 raise ValidationException(
@@ -288,16 +315,33 @@ async def public_lookup_student_bill(
                     Student.date_of_birth == req.date_of_birth,
                     Student.deleted_at.is_(None),
                     Student.status == "ACTIVE",
+                    School.is_active.is_(True),
+                    School.deleted_at.is_(None),
                 )
             )
+            if host_school_id is not None:
+                q = q.where(School.id == host_school_id)
+            if req.school_slug and req.school_slug.strip():
+                clean_slug = req.school_slug.strip().lower()
+                q = q.where(
+                    or_(
+                        func.lower(School.slug) == clean_slug,
+                        func.lower(School.official_code) == clean_slug,
+                    )
+                )
             if req.school_code and req.school_code.strip():
                 q = q.where(func.upper(School.official_code) == req.school_code.strip().upper())
             matches = (await db.execute(q.limit(2))).all()
             if not matches:
                 raise ResourceNotFoundException("Student bill", req.admission_number)
             if len(matches) > 1:
-                raise ValidationException(
-                    "More than one school matched those details. Please enter your school code as well."
+                raise DomainException(
+                    code="SCHOOL_CODE_REQUIRED",
+                    message=(
+                        "We found more than one student matching those details. "
+                        "Please enter your school code to continue."
+                    ),
+                    status_code=409,
                 )
             student, school = matches[0]
 
@@ -308,7 +352,7 @@ async def public_lookup_student_bill(
                     school_id=school.id,
                     student_id=student.id,
                     token_hash=thash,
-                    expires_at=_now_utc() + timedelta(hours=2),
+                    expires_at=_now_utc() + timedelta(minutes=30),
                 )
             )
             issued_token = raw_token

@@ -1028,6 +1028,8 @@ async def complete_mfa_login_challenge(
     code: str,
     remember_me: bool | None = None,
     actor_ip: str | None = None,
+    request_host: str | None = None,
+    requested_school_slug: str | None = None,
 ) -> tuple[TokenResponse, bool]:
     try:
         payload = decode_token(mfa_token)
@@ -1070,6 +1072,14 @@ async def complete_mfa_login_challenge(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Your school account is currently inactive. Please contact support.",
         )
+    from app.modules.identity.services.domains import assert_school_portal_access
+
+    await assert_school_portal_access(
+        db,
+        user=user,
+        request_host=request_host,
+        requested_school_slug=requested_school_slug,
+    )
     iat_ts = payload.get("iat")
     if iat_ts is not None and user.token_valid_after:
         if datetime.fromtimestamp(iat_ts, tz=UTC) < user.token_valid_after.replace(microsecond=0):

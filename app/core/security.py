@@ -428,6 +428,27 @@ async def consume_refresh_token(
         return "ok"
 
 
+def is_trusted_proxy_ip(peer_ip: str | None) -> bool:
+    """Returns True if `peer_ip` matches any exact IP or CIDR in `settings.TRUSTED_PROXY_IPS`."""
+    if not peer_ip:
+        return False
+    trusted = settings.TRUSTED_PROXY_IPS
+    if peer_ip in trusted:
+        return True
+    try:
+        addr = ipaddress.ip_address(peer_ip)
+    except ValueError:
+        return False
+    for entry in trusted:
+        if "/" in entry:
+            try:
+                if addr in ipaddress.ip_network(entry, strict=False):
+                    return True
+            except ValueError:
+                continue
+    return False
+
+
 def get_client_ip(request: Request) -> str | None:
     """
     Resolves the originating client IP for rate-limiting and audit logging.
@@ -440,7 +461,7 @@ def get_client_ip(request: Request) -> str | None:
     peer_ip = request.client.host if request.client else None
     trusted = set(settings.TRUSTED_PROXY_IPS)
 
-    if peer_ip and peer_ip in trusted:
+    if is_trusted_proxy_ip(peer_ip):
         forwarded_for = request.headers.get("x-forwarded-for")
         if forwarded_for:
             hops = [h.strip() for h in forwarded_for.split(",") if h.strip()]
@@ -454,6 +475,38 @@ def get_client_ip(request: Request) -> str | None:
             return real_ip.strip()
 
     return peer_ip
+
+
+def normalize_host(raw: str | None) -> str | None:
+    """Normalizes a Host / X-Forwarded-Host header to a lowercase hostname without port."""
+    if not raw:
+        return None
+    candidate = raw.split(",")[0].strip().lower()
+    if not candidate:
+        return None
+    if candidate.startswith("["):
+        end_bracket = candidate.find("]")
+        if end_bracket != -1:
+            candidate = candidate[1:end_bracket]
+    elif ":" in candidate:
+        candidate = candidate.split(":", 1)[0]
+    candidate = candidate.rstrip(".")
+    return candidate or None
+
+
+def get_request_host(request: Request) -> str | None:
+    """
+    Resolves the effective request hostname.
+
+    Only trusts `X-Forwarded-Host` when the direct TCP peer is in
+    `settings.TRUSTED_PROXY_IPS`.
+    """
+    peer_ip = request.client.host if request.client else None
+    if is_trusted_proxy_ip(peer_ip):
+        forwarded_host = request.headers.get("x-forwarded-host")
+        if forwarded_host:
+            return normalize_host(forwarded_host)
+    return normalize_host(request.headers.get("host"))
 
 
 def get_ip_subnet(client_ip: str | None) -> str | None:

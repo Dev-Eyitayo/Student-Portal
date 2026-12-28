@@ -425,6 +425,27 @@ CREATE INDEX idx_schools_slug ON schools(slug) WHERE deleted_at IS NULL;
 > `b1c4d7e9a2f0_m9_primary_school_support.py`; existing tenants stay
 > `SECONDARY`. Seeding rules are specified in §17.2.
 
+##### `school_domains`
+```sql
+CREATE TABLE school_domains (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    school_id UUID NOT NULL REFERENCES schools(id) ON DELETE RESTRICT,
+    domain VARCHAR(255) NOT NULL,
+    is_primary BOOLEAN NOT NULL DEFAULT FALSE,
+    verification_token VARCHAR(64) NOT NULL,
+    verified_at TIMESTAMPTZ NULL,
+    last_checked_at TIMESTAMPTZ NULL,
+    last_error VARCHAR(255) NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+    deleted_at TIMESTAMPTZ NULL
+);
+CREATE UNIQUE INDEX uq_school_domains_active_domain
+    ON school_domains(domain) WHERE deleted_at IS NULL;
+CREATE UNIQUE INDEX uq_school_domains_primary_per_school
+    ON school_domains(school_id) WHERE deleted_at IS NULL AND is_primary IS TRUE;
+```
+
 ##### `school_configurations`
 ```sql
 CREATE TABLE school_configurations (
@@ -1228,10 +1249,16 @@ This catalog is authoritative. `BACKEND_DEV_PLAN.md`, module routers, tests, and
 
 | Domain | Method | Canonical Path | Description | Permitted Roles |
 |---|---|---|---|---|
+| **Identity** | `GET` | `/api/v1/identity/schools/resolve` | Resolve public school branding (`slug`, `name`, `logo_url`, `is_dedicated_domain`) from `slug` query param or request `Host` header | `ANONYMOUS` |
 | **Identity** | `POST` | `/api/v1/identity/schools` | Onboard a school tenant and initial administrator | `SUPER_ADMIN` |
 | **Identity** | `GET`, `PATCH` | `/api/v1/identity/schools/{school_id}/configuration` | Read or update grading and annual result rules | `SCHOOL_ADMIN` (with `configuration:manage`) |
 | **Identity** | `GET` | `/api/v1/identity/onboarding/templates` | **(LIVE — M8)** Public default-template catalog: configuration defaults and structure template preview | `ANONYMOUS` |
 | **Identity** | `GET`, `PATCH` | `/api/v1/identity/schools/{school_id}/setup` | **(LIVE — M8)** Read or transactionally save the aggregate setup payload (profile, full configuration, branding references, structure status, custom-domain status) | `SCHOOL_ADMIN` (admin-only) |
+| **Identity** | `GET`, `POST` | `/api/v1/identity/schools/{school_id}/domains` | List or register a custom domain for the school portal | `SCHOOL_ADMIN` (admin-only) |
+| **Identity** | `DELETE` | `/api/v1/identity/schools/{school_id}/domains/{domain_id}` | Remove a custom domain (auto-promotes next verified domain if primary) | `SCHOOL_ADMIN` (admin-only) |
+| **Identity** | `POST` | `/api/v1/identity/schools/{school_id}/domains/{domain_id}/verify` | Verify DNS `TXT` + `CNAME` (or HTTP probe fallback) for a custom domain | `SCHOOL_ADMIN` (admin-only) |
+| **Identity** | `POST` | `/api/v1/identity/schools/{school_id}/domains/{domain_id}/set-primary` | Mark a verified custom domain as the school's primary portal domain | `SCHOOL_ADMIN` (admin-only) |
+| **Identity** | `GET` | `/api/v1/identity/domains/tls-check` | On-demand TLS domain allowlist check for trusted reverse proxy | `TRUSTED_PROXY` |
 | **Identity** | `POST` | `/api/v1/identity/verify-email` | Verify newly registered admin email address via single-use magic link token | `ANONYMOUS` |
 | **Identity** | `POST` | `/api/v1/identity/resend-verification` | Resend email verification magic link (rate-limited, anti-enumeration) | `ANONYMOUS` |
 | **Identity** | `POST` | `/api/v1/identity/schools/{school_id}/branding/uploads` | **(LIVE — M8)** Multipart upload of logo, stamp, and principal signature; local storage for pilot | `SCHOOL_ADMIN` (admin-only) |
@@ -1305,6 +1332,8 @@ This catalog is authoritative. `BACKEND_DEV_PLAN.md`, module routers, tests, and
 | **Publication** | `POST` | `/api/v1/publication/behavioral-ratings/auto-fill-comments` | **(LIVE)** Deterministically auto-assign band-based Tutor/Principal comments across a class arm | `TEACHER` (Form Master, tutor only), `ACADEMIC_OFFICER`, `SCHOOL_ADMIN` (`reports:publish` for principal/both) |
 | **Results** | `GET` | `/api/v1/results/verify/{token}` | Public token verification and report-card payload | `ANONYMOUS` (token + DOB/admission PIN) |
 | **Results** | `GET` | `/api/v1/results/verify-qr` | QR payload verification | `ANONYMOUS` |
+| **Results** | `GET` | `/api/v1/results/portal/overview` | Student/parent portal overview (profile, fee totals, published term summaries) | `PORTAL_SESSION` (`olive_pay_session` cookie or token) |
+| **Results** | `GET` | `/api/v1/results/portal/report-cards/{report_card_id}` | Fetch a cleared published report card inside the student/parent portal | `PORTAL_SESSION` (`olive_pay_session` cookie or token) |
 | **Audit** | `GET` | `/api/v1/audit/logs` | Query tenant audit logs | `SCHOOL_ADMIN` (with `audit:view`) |
 
 ### 6.3 End-to-End JSON Request/Response Payloads & Pydantic v2 Schemas

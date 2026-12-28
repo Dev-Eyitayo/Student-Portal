@@ -23,7 +23,12 @@ from app.core.dependencies import (
     get_db,
     get_tenant_db,
 )
-from app.core.security import decode_access_token, get_client_ip, revoke_access_token
+from app.core.security import (
+    decode_access_token,
+    get_client_ip,
+    get_request_host,
+    revoke_access_token,
+)
 from app.modules.common.schemas import MessageResponse, SuccessResponse
 from app.modules.identity import services
 from app.modules.identity.models import User
@@ -107,6 +112,12 @@ async def login(
     """
     client_ip = _client_ip(request)
     user = await services.authenticate_user(db, req.email, req.password, client_ip=client_ip)
+    await services.assert_school_portal_access(
+        db,
+        user=user,
+        request_host=get_request_host(request),
+        requested_school_slug=req.school_slug,
+    )
     await services.record_user_legal_acceptance(
         db,
         user,
@@ -138,6 +149,8 @@ async def mfa_challenge(
         code=req.code,
         remember_me=req.remember_me,
         actor_ip=_client_ip(request),
+        request_host=get_request_host(request),
+        requested_school_slug=req.school_slug,
     )
     _set_refresh_cookie(response, tokens.refresh_token, remember_me=remember_me)
     return SuccessResponse[TokenResponse](data=tokens)

@@ -34,6 +34,8 @@ class Settings(BaseSettings):
     APP_NAME: str = "Olive Academic Records Platform"
     APP_URL: str = "http://localhost:8000"
     FRONTEND_APP_URL: str = "http://localhost:5173"
+    PLATFORM_ROOT_DOMAIN: str | None = None
+    TLS_ASK_SECRET: str | None = None
     FINANCES_WEBHOOK_SECRET: str | None = None
 
     # Security

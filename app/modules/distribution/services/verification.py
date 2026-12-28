@@ -105,6 +105,8 @@ async def verify_result_token(
     dob: date | None = None,
     admission_number: str | None = None,
     client_ip: str | None = None,
+    school_slug: str | None = None,
+    request_host: str | None = None,
 ) -> VerifiedReportCardResponse:
     await _enforce_verify_rate_limit(client_ip)
     if dob is None and (not admission_number or not admission_number.strip()):
@@ -126,6 +128,36 @@ async def verify_result_token(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="This result link is invalid or has been revoked.",
         )
+
+    from app.modules.identity.services.domains import resolve_host_school_id
+
+    school_row = (
+        await db.execute(
+            select(School).where(
+                School.id == token.school_id,
+                School.is_active.is_(True),
+                School.deleted_at.is_(None),
+            )
+        )
+    ).scalar_one_or_none()
+    if school_row is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="This result link is invalid or the school portal is currently inactive.",
+        )
+    host_school_id, _ = await resolve_host_school_id(db, request_host)
+    if host_school_id is not None and host_school_id != school_row.id:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="This result link belongs to a different school.",
+        )
+    if school_slug and school_slug.strip():
+        clean_slug = school_slug.strip().lower()
+        if clean_slug not in {school_row.slug.lower(), school_row.official_code.lower()}:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="This result link belongs to a different school.",
+            )
 
     now = datetime.now(UTC)
     if token.expires_at <= now:
@@ -481,3 +513,78 @@ async def _build_verified_report_card_response(
         now=now,
     )
     return response, session, term, class_group, level, department_name
+
+
+async def get_staff_report_card_payload(
+    db: AsyncSession,
+    school_id: UUID,
+    report_card_id: UUID,
+    current_user,
+) -> VerifiedReportCardResponse:
+    """Fetches a TermReportCard payload for authorized staff (supports draft/published)."""
+    from app.core.permissions import user_has_permission
+
+    row = (
+        await db.execute(
+            select(TermReportCard, StudentEnrollment, Student)
+            .join(StudentEnrollment, TermReportCard.student_enrollment_id == StudentEnrollment.id)
+            .join(Student, StudentEnrollment.student_id == Student.id)
+            .where(
+                TermReportCard.id == report_card_id,
+                TermReportCard.school_id == school_id,
+                TermReportCard.deleted_at.is_(None),
+            )
+        )
+    ).first()
+    if row is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="We couldn't find that report card in your school's records.",
+        )
+    card, enrollment, student = row
+
+    has_access = False
+    for perm in ("students:register", "students:enroll", "reports:publish", "scores:approve"):
+        if await user_has_permission(db, current_user, perm):
+            has_access = True
+            break
+    if not has_access:
+        ct_match = (
+            await db.execute(
+                select(ClassGroup.id).where(
+                    ClassGroup.school_id == school_id,
+                    ClassGroup.id == enrollment.class_group_id,
+                    ClassGroup.class_teacher_id == current_user.id,
+                    ClassGroup.deleted_at.is_(None),
+                )
+            )
+        ).first()
+        has_access = ct_match is not None
+    if not has_access:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=(
+                "You don't have permission to download this student's report card. "
+                "Please ask your school administrator if you need access."
+            ),
+        )
+
+    school = (await db.execute(select(School).where(School.id == school_id))).scalar_one()
+    config = (
+        await db.execute(
+            select(SchoolConfiguration).where(SchoolConfiguration.school_id == school_id)
+        )
+    ).scalar_one_or_none()
+    now = datetime.now(UTC)
+
+    payload, *_ = await _build_verified_report_card_response(
+        db,
+        school_id,
+        card,
+        student,
+        enrollment,
+        school=school,
+        config=config,
+        now=now,
+    )
+    return payload
