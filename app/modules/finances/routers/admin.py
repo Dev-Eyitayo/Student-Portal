@@ -1,0 +1,670 @@
+"""FastAPI router for School Finances & Tuition Management."""
+
+from __future__ import annotations
+
+from datetime import date
+from io import BytesIO
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, Query, Request, status
+from fastapi.responses import StreamingResponse
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.dependencies import (
+    get_current_authenticated_user,
+    get_tenant_db,
+    require_school_id,
+)
+from app.core.permissions import require_permission
+from app.modules.audit.services import AuditContext
+from app.modules.common.schemas import Page, SuccessResponse
+from app.modules.finances import services
+from app.modules.finances.schemas import (
+    AnytimeFeeCreateRequest,
+    BulkGenerateInvoicesRequest,
+    CheckoutTokenCreateResponse,
+    FeeCategoryCreateRequest,
+    FeeCategoryResponse,
+    FeeItemCreateRequest,
+    FeeItemResponse,
+    FeePaymentResponse,
+    FeeScheduleApplyRequest,
+    FeeScheduleCloneRequest,
+    FeeScheduleCreateRequest,
+    FeeScheduleImpactResponse,
+    FeeScheduleResponse,
+    FeeScheduleUpdateRequest,
+    FinanceSummaryResponse,
+    GenericAppliedResponse,
+    InvoiceAdjustmentCreateRequest,
+    InvoiceItemCreateRequest,
+    ManualPaymentCreateRequest,
+    OnlineCheckoutInitializeRequest,
+    OnlineCheckoutInitializeResponse,
+    PaymentReceiptResponse,
+    SchoolFinanceSettingsResponse,
+    SchoolFinanceSettingsUpdateRequest,
+    SettlementAccountResponse,
+    SettlementAccountUpsertRequest,
+    StudentFeeInvoiceResponse,
+    StudentFinanceLedgerResponse,
+    VoidPaymentRequest,
+    WaivePenaltyRequest,
+)
+from app.modules.identity.models import User
+
+router = APIRouter()
+
+
+def _audit(user: User, request: Request) -> AuditContext:
+    return AuditContext(
+        actor_id=user.id,
+        school_id=require_school_id(user),
+        actor_ip=request.client.host if request.client else "unknown",
+    )
+
+
+# ---------------------------------------------------------------------------
+# Settings & Settlement Accounts
+# ---------------------------------------------------------------------------
+
+
+@router.get(
+    "/settings",
+    response_model=SuccessResponse[SchoolFinanceSettingsResponse],
+    dependencies=[Depends(require_permission("finances:read"))],
+)
+async def get_settings(
+    current_user: User = Depends(get_current_authenticated_user),
+    db: AsyncSession = Depends(get_tenant_db),
+):
+    data = await services.get_finance_settings(db, require_school_id(current_user))
+    return SuccessResponse[SchoolFinanceSettingsResponse](data=data)
+
+
+@router.patch(
+    "/settings",
+    response_model=SuccessResponse[SchoolFinanceSettingsResponse],
+    dependencies=[Depends(require_permission("finances:manage"))],
+)
+async def update_settings(
+    req: SchoolFinanceSettingsUpdateRequest,
+    request: Request,
+    current_user: User = Depends(get_current_authenticated_user),
+    db: AsyncSession = Depends(get_tenant_db),
+):
+    data = await services.update_finance_settings(
+        db, require_school_id(current_user), req, _audit(current_user, request)
+    )
+    return SuccessResponse[SchoolFinanceSettingsResponse](data=data)
+
+
+@router.get(
+    "/settlement-accounts",
+    response_model=SuccessResponse[list[SettlementAccountResponse]],
+    dependencies=[Depends(require_permission("finances:read"))],
+)
+async def list_settlement_accounts(
+    current_user: User = Depends(get_current_authenticated_user),
+    db: AsyncSession = Depends(get_tenant_db),
+):
+    data = await services.list_settlement_accounts(db, require_school_id(current_user))
+    return SuccessResponse[list[SettlementAccountResponse]](data=data)
+
+
+@router.put(
+    "/settlement-accounts",
+    response_model=SuccessResponse[SettlementAccountResponse],
+    dependencies=[Depends(require_permission("finances:manage"))],
+)
+async def upsert_settlement_account(
+    req: SettlementAccountUpsertRequest,
+    request: Request,
+    current_user: User = Depends(get_current_authenticated_user),
+    db: AsyncSession = Depends(get_tenant_db),
+):
+    data = await services.upsert_settlement_account(
+        db, require_school_id(current_user), req, _audit(current_user, request)
+    )
+    return SuccessResponse[SettlementAccountResponse](data=data)
+
+
+# ---------------------------------------------------------------------------
+# Fee Catalog & Schedules
+# ---------------------------------------------------------------------------
+
+
+@router.get(
+    "/fee-categories",
+    response_model=SuccessResponse[list[FeeCategoryResponse]],
+    dependencies=[Depends(require_permission("finances:read"))],
+)
+async def list_fee_categories(
+    current_user: User = Depends(get_current_authenticated_user),
+    db: AsyncSession = Depends(get_tenant_db),
+):
+    data = await services.list_fee_categories(db, require_school_id(current_user))
+    return SuccessResponse[list[FeeCategoryResponse]](data=data)
+
+
+@router.post(
+    "/fee-categories",
+    response_model=SuccessResponse[FeeCategoryResponse],
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(require_permission("finances:manage"))],
+)
+async def create_fee_category(
+    req: FeeCategoryCreateRequest,
+    request: Request,
+    current_user: User = Depends(get_current_authenticated_user),
+    db: AsyncSession = Depends(get_tenant_db),
+):
+    data = await services.create_fee_category(
+        db, require_school_id(current_user), req, _audit(current_user, request)
+    )
+    return SuccessResponse[FeeCategoryResponse](data=data)
+
+
+@router.get(
+    "/fee-items",
+    response_model=SuccessResponse[list[FeeItemResponse]],
+    dependencies=[Depends(require_permission("finances:read"))],
+)
+async def list_fee_items(
+    current_user: User = Depends(get_current_authenticated_user),
+    db: AsyncSession = Depends(get_tenant_db),
+):
+    data = await services.list_fee_items(db, require_school_id(current_user))
+    return SuccessResponse[list[FeeItemResponse]](data=data)
+
+
+@router.post(
+    "/fee-items",
+    response_model=SuccessResponse[FeeItemResponse],
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(require_permission("finances:manage"))],
+)
+async def create_fee_item(
+    req: FeeItemCreateRequest,
+    request: Request,
+    current_user: User = Depends(get_current_authenticated_user),
+    db: AsyncSession = Depends(get_tenant_db),
+):
+    data = await services.create_fee_item(
+        db, require_school_id(current_user), req, _audit(current_user, request)
+    )
+    return SuccessResponse[FeeItemResponse](data=data)
+
+
+@router.post(
+    "/fee-items/anytime",
+    response_model=SuccessResponse[GenericAppliedResponse],
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(require_permission("finances:manage"))],
+)
+async def create_anytime_fee(
+    req: AnytimeFeeCreateRequest,
+    request: Request,
+    current_user: User = Depends(get_current_authenticated_user),
+    db: AsyncSession = Depends(get_tenant_db),
+):
+    details = await services.create_anytime_fee(
+        db, require_school_id(current_user), req, _audit(current_user, request)
+    )
+    return SuccessResponse[GenericAppliedResponse](
+        data=GenericAppliedResponse(applied=True, details=details)
+    )
+
+
+@router.get(
+    "/fee-schedules",
+    response_model=SuccessResponse[list[FeeScheduleResponse]],
+    dependencies=[Depends(require_permission("finances:read"))],
+)
+async def list_fee_schedules(
+    academic_term_id: UUID = Query(...),
+    current_user: User = Depends(get_current_authenticated_user),
+    db: AsyncSession = Depends(get_tenant_db),
+):
+    data = await services.list_fee_schedules(db, require_school_id(current_user), academic_term_id)
+    return SuccessResponse[list[FeeScheduleResponse]](data=data)
+
+
+@router.post(
+    "/fee-schedules",
+    response_model=SuccessResponse[FeeScheduleResponse],
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(require_permission("finances:manage"))],
+)
+async def create_fee_schedule(
+    req: FeeScheduleCreateRequest,
+    request: Request,
+    current_user: User = Depends(get_current_authenticated_user),
+    db: AsyncSession = Depends(get_tenant_db),
+):
+    sched = await services.create_fee_schedule(
+        db, require_school_id(current_user), req, _audit(current_user, request)
+    )
+    return SuccessResponse[FeeScheduleResponse](data=FeeScheduleResponse.model_validate(sched))
+
+
+@router.patch(
+    "/fee-schedules/{fee_schedule_id}",
+    response_model=SuccessResponse[FeeScheduleResponse],
+    dependencies=[Depends(require_permission("finances:manage"))],
+)
+async def update_fee_schedule(
+    fee_schedule_id: UUID,
+    req: FeeScheduleUpdateRequest,
+    request: Request,
+    current_user: User = Depends(get_current_authenticated_user),
+    db: AsyncSession = Depends(get_tenant_db),
+):
+    sched = await services.update_fee_schedule(
+        db, require_school_id(current_user), fee_schedule_id, req, _audit(current_user, request)
+    )
+    return SuccessResponse[FeeScheduleResponse](data=FeeScheduleResponse.model_validate(sched))
+
+
+@router.delete(
+    "/fee-schedules/{fee_schedule_id}",
+    response_model=SuccessResponse[GenericAppliedResponse],
+    dependencies=[Depends(require_permission("finances:manage"))],
+)
+async def delete_fee_schedule(
+    fee_schedule_id: UUID,
+    request: Request,
+    current_user: User = Depends(get_current_authenticated_user),
+    db: AsyncSession = Depends(get_tenant_db),
+):
+    await services.delete_fee_schedule(
+        db, require_school_id(current_user), fee_schedule_id, _audit(current_user, request)
+    )
+    return SuccessResponse[GenericAppliedResponse](data=GenericAppliedResponse(applied=True))
+
+
+@router.post(
+    "/fee-schedules/clone",
+    response_model=SuccessResponse[GenericAppliedResponse],
+    dependencies=[Depends(require_permission("finances:manage"))],
+)
+async def clone_fee_schedules(
+    req: FeeScheduleCloneRequest,
+    request: Request,
+    current_user: User = Depends(get_current_authenticated_user),
+    db: AsyncSession = Depends(get_tenant_db),
+):
+    res = await services.clone_fee_schedules(
+        db, require_school_id(current_user), req, _audit(current_user, request)
+    )
+    return SuccessResponse[GenericAppliedResponse](
+        data=GenericAppliedResponse(applied=True, details=res)
+    )
+
+
+@router.get(
+    "/fee-schedules/{fee_schedule_id}/impact",
+    response_model=SuccessResponse[FeeScheduleImpactResponse],
+    dependencies=[Depends(require_permission("finances:manage"))],
+)
+async def preview_fee_schedule_impact(
+    fee_schedule_id: UUID,
+    current_user: User = Depends(get_current_authenticated_user),
+    db: AsyncSession = Depends(get_tenant_db),
+):
+    data = await services.preview_fee_schedule_impact(
+        db, require_school_id(current_user), fee_schedule_id
+    )
+    return SuccessResponse[FeeScheduleImpactResponse](data=data)
+
+
+@router.post(
+    "/fee-schedules/{fee_schedule_id}/apply",
+    response_model=SuccessResponse[GenericAppliedResponse],
+    dependencies=[Depends(require_permission("finances:manage"))],
+)
+async def apply_fee_schedule(
+    fee_schedule_id: UUID,
+    req: FeeScheduleApplyRequest,
+    request: Request,
+    current_user: User = Depends(get_current_authenticated_user),
+    db: AsyncSession = Depends(get_tenant_db),
+):
+    res = await services.apply_fee_schedule_to_students(
+        db,
+        require_school_id(current_user),
+        fee_schedule_id,
+        req.student_ids,
+        _audit(current_user, request),
+    )
+    return SuccessResponse[GenericAppliedResponse](
+        data=GenericAppliedResponse(applied=True, details=res)
+    )
+
+
+# ---------------------------------------------------------------------------
+# Invoices, Adjustments & Waivers
+# ---------------------------------------------------------------------------
+
+
+@router.get(
+    "/invoices",
+    response_model=SuccessResponse[Page[StudentFeeInvoiceResponse]],
+    dependencies=[Depends(require_permission("finances:read"))],
+)
+async def list_invoices(
+    academic_term_id: UUID | None = Query(None),
+    class_group_id: UUID | None = Query(None),
+    academic_level_id: UUID | None = Query(None),
+    department_id: UUID | None = Query(None),
+    status_filter: str | None = Query(None, alias="status"),
+    search: str | None = Query(None),
+    page: int = Query(1, ge=1),
+    page_size: int = Query(25, ge=1, le=200),
+    current_user: User = Depends(get_current_authenticated_user),
+    db: AsyncSession = Depends(get_tenant_db),
+):
+    items, meta = await services.list_invoices_paginated(
+        db,
+        require_school_id(current_user),
+        academic_term_id=academic_term_id,
+        class_group_id=class_group_id,
+        academic_level_id=academic_level_id,
+        department_id=department_id,
+        status_filter=status_filter,
+        search=search,
+        page=page,
+        page_size=page_size,
+    )
+    return SuccessResponse[Page[StudentFeeInvoiceResponse]](
+        data=Page[StudentFeeInvoiceResponse](items=items, meta=meta)
+    )
+
+
+@router.post(
+    "/invoices/bulk-generate",
+    response_model=SuccessResponse[GenericAppliedResponse],
+    dependencies=[Depends(require_permission("finances:collect"))],
+)
+async def bulk_generate_invoices(
+    req: BulkGenerateInvoicesRequest,
+    request: Request,
+    current_user: User = Depends(get_current_authenticated_user),
+    db: AsyncSession = Depends(get_tenant_db),
+):
+    res = await services.bulk_generate_term_invoices(
+        db,
+        require_school_id(current_user),
+        req.academic_term_id,
+        _audit(current_user, request),
+        academic_level_id=req.academic_level_id,
+        class_group_id=req.class_group_id,
+    )
+    return SuccessResponse[GenericAppliedResponse](
+        data=GenericAppliedResponse(applied=True, details=res)
+    )
+
+
+@router.post(
+    "/invoices/{invoice_id}/items",
+    response_model=SuccessResponse[StudentFeeInvoiceResponse],
+    dependencies=[Depends(require_permission("finances:manage"))],
+)
+async def add_invoice_item(
+    invoice_id: UUID,
+    req: InvoiceItemCreateRequest,
+    request: Request,
+    current_user: User = Depends(get_current_authenticated_user),
+    db: AsyncSession = Depends(get_tenant_db),
+):
+    data = await services.add_invoice_item(
+        db, require_school_id(current_user), invoice_id, req, _audit(current_user, request)
+    )
+    return SuccessResponse[StudentFeeInvoiceResponse](data=data)
+
+
+@router.post(
+    "/invoices/{invoice_id}/adjustments",
+    response_model=SuccessResponse[StudentFeeInvoiceResponse],
+    dependencies=[Depends(require_permission("finances:manage"))],
+)
+async def add_invoice_adjustment(
+    invoice_id: UUID,
+    req: InvoiceAdjustmentCreateRequest,
+    request: Request,
+    current_user: User = Depends(get_current_authenticated_user),
+    db: AsyncSession = Depends(get_tenant_db),
+):
+    data = await services.add_invoice_adjustment(
+        db, require_school_id(current_user), invoice_id, req, _audit(current_user, request)
+    )
+    return SuccessResponse[StudentFeeInvoiceResponse](data=data)
+
+
+@router.post(
+    "/adjustments/{adjustment_id}/waive",
+    response_model=SuccessResponse[StudentFeeInvoiceResponse],
+    dependencies=[Depends(require_permission("finances:void"))],
+)
+async def waive_penalty(
+    adjustment_id: UUID,
+    req: WaivePenaltyRequest,
+    request: Request,
+    current_user: User = Depends(get_current_authenticated_user),
+    db: AsyncSession = Depends(get_tenant_db),
+):
+    data = await services.waive_penalty_adjustment(
+        db,
+        require_school_id(current_user),
+        adjustment_id,
+        req.reason,
+        req.suppress_future_penalties,
+        _audit(current_user, request),
+    )
+    return SuccessResponse[StudentFeeInvoiceResponse](data=data)
+
+
+# ---------------------------------------------------------------------------
+# Payments, Transaction History, Receipts, Student Ledger & Exports
+# ---------------------------------------------------------------------------
+
+
+@router.get(
+    "/payments",
+    response_model=SuccessResponse[Page[FeePaymentResponse]],
+    dependencies=[Depends(require_permission("finances:read"))],
+)
+async def list_payments(
+    channel: str | None = Query(None),
+    status_filter: str | None = Query(None, alias="status"),
+    student_id: UUID | None = Query(None),
+    search: str | None = Query(None),
+    date_from: date | None = Query(None),
+    date_to: date | None = Query(None),
+    page: int = Query(1, ge=1),
+    page_size: int = Query(25, ge=1, le=200),
+    current_user: User = Depends(get_current_authenticated_user),
+    db: AsyncSession = Depends(get_tenant_db),
+):
+    items, meta = await services.list_payments_paginated(
+        db,
+        require_school_id(current_user),
+        channel=channel,
+        status_filter=status_filter,
+        student_id=student_id,
+        search=search,
+        date_from=date_from,
+        date_to=date_to,
+        page=page,
+        page_size=page_size,
+    )
+    return SuccessResponse[Page[FeePaymentResponse]](
+        data=Page[FeePaymentResponse](items=items, meta=meta)
+    )
+
+
+@router.post(
+    "/payments",
+    response_model=SuccessResponse[FeePaymentResponse],
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(require_permission("finances:collect"))],
+)
+async def record_manual_payment(
+    req: ManualPaymentCreateRequest,
+    request: Request,
+    current_user: User = Depends(get_current_authenticated_user),
+    db: AsyncSession = Depends(get_tenant_db),
+):
+    payment = await services.record_manual_payment(
+        db, require_school_id(current_user), req, _audit(current_user, request)
+    )
+    return SuccessResponse[FeePaymentResponse](data=FeePaymentResponse.model_validate(payment))
+
+
+@router.post(
+    "/payments/{payment_id}/void",
+    response_model=SuccessResponse[FeePaymentResponse],
+    dependencies=[Depends(require_permission("finances:void"))],
+)
+async def void_payment(
+    payment_id: UUID,
+    req: VoidPaymentRequest,
+    request: Request,
+    current_user: User = Depends(get_current_authenticated_user),
+    db: AsyncSession = Depends(get_tenant_db),
+):
+    payment = await services.void_payment(
+        db, require_school_id(current_user), payment_id, req.reason, _audit(current_user, request)
+    )
+    return SuccessResponse[FeePaymentResponse](data=FeePaymentResponse.model_validate(payment))
+
+
+@router.get(
+    "/payments/{payment_id}/receipt",
+    response_model=SuccessResponse[PaymentReceiptResponse],
+    dependencies=[Depends(require_permission("finances:read"))],
+)
+async def get_payment_receipt(
+    payment_id: UUID,
+    current_user: User = Depends(get_current_authenticated_user),
+    db: AsyncSession = Depends(get_tenant_db),
+):
+    data = await services.get_payment_receipt(db, require_school_id(current_user), payment_id)
+    return SuccessResponse[PaymentReceiptResponse](data=data)
+
+
+@router.get(
+    "/students/{student_id}/ledger",
+    response_model=SuccessResponse[StudentFinanceLedgerResponse],
+    dependencies=[Depends(require_permission("finances:read"))],
+)
+async def get_student_ledger(
+    student_id: UUID,
+    current_user: User = Depends(get_current_authenticated_user),
+    db: AsyncSession = Depends(get_tenant_db),
+):
+    data = await services.get_student_finance_ledger(
+        db, require_school_id(current_user), student_id
+    )
+    return SuccessResponse[StudentFinanceLedgerResponse](data=data)
+
+
+@router.post(
+    "/students/{student_id}/pay-link",
+    response_model=SuccessResponse[CheckoutTokenCreateResponse],
+    dependencies=[Depends(require_permission("finances:collect"))],
+)
+async def create_student_pay_link(
+    student_id: UUID,
+    current_user: User = Depends(get_current_authenticated_user),
+    db: AsyncSession = Depends(get_tenant_db),
+):
+    data = await services.create_payment_checkout_token(
+        db, require_school_id(current_user), student_id
+    )
+    return SuccessResponse[CheckoutTokenCreateResponse](data=data)
+
+
+@router.get(
+    "/summary",
+    response_model=SuccessResponse[FinanceSummaryResponse],
+    dependencies=[Depends(require_permission("finances:read"))],
+)
+async def get_summary(
+    academic_term_id: UUID | None = Query(None),
+    class_group_id: UUID | None = Query(None),
+    academic_level_id: UUID | None = Query(None),
+    department_id: UUID | None = Query(None),
+    status_filter: str | None = Query(None, alias="status"),
+    search: str | None = Query(None),
+    current_user: User = Depends(get_current_authenticated_user),
+    db: AsyncSession = Depends(get_tenant_db),
+):
+    data = await services.get_finance_summary(
+        db,
+        require_school_id(current_user),
+        academic_term_id=academic_term_id,
+        class_group_id=class_group_id,
+        academic_level_id=academic_level_id,
+        department_id=department_id,
+        status_filter=status_filter,
+        search=search,
+    )
+    return SuccessResponse[FinanceSummaryResponse](data=data)
+
+
+@router.get(
+    "/debtors/export",
+    dependencies=[Depends(require_permission("finances:read"))],
+)
+async def export_debtors(
+    academic_term_id: UUID | None = Query(None),
+    current_user: User = Depends(get_current_authenticated_user),
+    db: AsyncSession = Depends(get_tenant_db),
+):
+    csv_bytes = await services.export_debtors_csv(
+        db, require_school_id(current_user), academic_term_id=academic_term_id
+    )
+    return StreamingResponse(
+        BytesIO(csv_bytes),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": 'attachment; filename="debtors-report.csv"'},
+    )
+
+
+@router.get(
+    "/payments/export",
+    dependencies=[Depends(require_permission("finances:read"))],
+)
+async def export_payments(
+    current_user: User = Depends(get_current_authenticated_user),
+    db: AsyncSession = Depends(get_tenant_db),
+):
+    csv_bytes = await services.export_payments_csv(db, require_school_id(current_user))
+    return StreamingResponse(
+        BytesIO(csv_bytes),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": 'attachment; filename="payment-transactions.csv"'},
+    )
+
+
+# ---------------------------------------------------------------------------
+# Online Checkout, Public Parent /pay & Webhooks
+# ---------------------------------------------------------------------------
+
+
+@router.post(
+    "/checkout/initialize",
+    response_model=SuccessResponse[OnlineCheckoutInitializeResponse],
+    dependencies=[Depends(require_permission("finances:collect"))],
+)
+async def initialize_checkout(
+    req: OnlineCheckoutInitializeRequest,
+    request: Request,
+    current_user: User = Depends(get_current_authenticated_user),
+    db: AsyncSession = Depends(get_tenant_db),
+):
+    data = await services.initialize_online_checkout(
+        db, require_school_id(current_user), req, _audit(current_user, request)
+    )
+    return SuccessResponse[OnlineCheckoutInitializeResponse](data=data)

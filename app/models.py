@@ -12,6 +12,7 @@ from app.modules.audit import models as audit_models  # noqa: F401
 from app.modules.common.models import Base  # noqa: F401
 from app.modules.computation import models as computation_models  # noqa: F401
 from app.modules.distribution import models as distribution_models  # noqa: F401
+from app.modules.finances import models as finances_models  # noqa: F401
 from app.modules.identity import models as identity_models  # noqa: F401
 from app.modules.students import models as student_models  # noqa: F401
 from app.modules.subjects import models as subject_models  # noqa: F401

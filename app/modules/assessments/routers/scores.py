@@ -1,0 +1,228 @@
+"""Score entry, workflow, and mark book export routes."""
+
+from io import BytesIO
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from fastapi.responses import StreamingResponse
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.dependencies import get_current_authenticated_user, get_tenant_db
+from app.modules.assessments import services
+from app.modules.assessments.schemas import (
+    AssessmentDefinitionResponse,
+    BulkScoreEntryRequest,
+    BulkScoreEntryResponse,
+    ScoreSheetActionRequest,
+    ScoreSheetOverviewItem,
+    ScoreSheetOverviewPageResponse,
+    ScoreSheetOverviewSummary,
+    ScoreSheetResponse,
+    ScoreSheetStatusResponse,
+    ScoreSheetUnlockRequest,
+)
+from app.modules.audit.services import AuditContext
+from app.modules.common.schemas import SuccessResponse
+from app.modules.identity.models import User
+
+router = APIRouter()
+
+
+def _school_id(current_user: User) -> UUID:
+    if current_user.school_id is None:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Your account is not linked to an active school. Please contact your school administrator.",
+        )
+    return current_user.school_id
+
+
+def _audit_context(request: Request, current_user: User) -> AuditContext:
+    client_ip = request.client.host if request.client else "0.0.0.0"
+    return AuditContext(
+        school_id=_school_id(current_user),
+        actor_id=current_user.id,
+        actor_ip=client_ip,
+    )
+
+
+# --------------------------------------------------------------------------
+# Assessment definitions
+# --------------------------------------------------------------------------
+
+
+
+@router.get(
+    "/sheets",
+    response_model=SuccessResponse[ScoreSheetOverviewPageResponse],
+)
+async def list_score_sheets_overview(
+    academic_term_id: UUID = Query(...),
+    class_group_id: UUID | None = Query(None),
+    subject_id: UUID | None = Query(None),
+    sheet_status: str | None = Query(None, alias="status", max_length=16),
+    page: int = Query(1, ge=1),
+    page_size: int = Query(50, ge=1, le=200),
+    current_user: User = Depends(get_current_authenticated_user),
+    db: AsyncSession = Depends(get_tenant_db),
+):
+    items, meta, summary = await services.list_score_sheets_overview(
+        db,
+        _school_id(current_user),
+        academic_term_id,
+        current_user,
+        class_group_id=class_group_id,
+        subject_id=subject_id,
+        status_filter=sheet_status,
+        page=page,
+        page_size=page_size,
+    )
+    return SuccessResponse[ScoreSheetOverviewPageResponse](
+        data=ScoreSheetOverviewPageResponse(
+            items=[ScoreSheetOverviewItem.model_validate(item) for item in items],
+            meta=meta,
+            summary=ScoreSheetOverviewSummary.model_validate(summary),
+        )
+    )
+
+
+@router.get(
+    "/scores",
+    response_model=SuccessResponse[ScoreSheetResponse],
+)
+async def get_score_sheet(
+    class_subject_id: UUID,
+    assessment_definition_id: UUID,
+    current_user: User = Depends(get_current_authenticated_user),
+    db: AsyncSession = Depends(get_tenant_db),
+):
+    # Authorization is resource-scoped in services.get_score_sheet, not a router dependency.
+    definition, rows = await services.get_score_sheet(
+        db, _school_id(current_user), class_subject_id, assessment_definition_id, current_user
+    )
+    return SuccessResponse[ScoreSheetResponse](
+        data=ScoreSheetResponse(
+            assessment_definition=AssessmentDefinitionResponse.model_validate(definition),
+            rows=rows,
+        )
+    )
+
+
+@router.post(
+    "/scores/bulk-entry",
+    response_model=SuccessResponse[BulkScoreEntryResponse],
+)
+async def bulk_score_entry(
+    req: BulkScoreEntryRequest,
+    request: Request,
+    current_user: User = Depends(get_current_authenticated_user),
+    db: AsyncSession = Depends(get_tenant_db),
+):
+    result = await services.bulk_score_entry(
+        db, _school_id(current_user), req, current_user, _audit_context(request, current_user)
+    )
+    return SuccessResponse[BulkScoreEntryResponse](data=result)
+
+
+# --------------------------------------------------------------------------
+# Score sheet lifecycle
+# --------------------------------------------------------------------------
+
+
+@router.post(
+    "/submit",
+    response_model=SuccessResponse[ScoreSheetStatusResponse],
+)
+async def submit_score_sheet(
+    req: ScoreSheetActionRequest,
+    request: Request,
+    current_user: User = Depends(get_current_authenticated_user),
+    db: AsyncSession = Depends(get_tenant_db),
+):
+    sheet_status = await services.submit_score_sheet(
+        db,
+        _school_id(current_user),
+        req.academic_term_id,
+        req.class_subject_id,
+        current_user,
+        _audit_context(request, current_user),
+    )
+    return SuccessResponse[ScoreSheetStatusResponse](
+        data=ScoreSheetStatusResponse.model_validate(sheet_status)
+    )
+
+
+@router.post(
+    "/approve",
+    response_model=SuccessResponse[ScoreSheetStatusResponse],
+)
+async def approve_score_sheet(
+    req: ScoreSheetActionRequest,
+    request: Request,
+    current_user: User = Depends(get_current_authenticated_user),
+    db: AsyncSession = Depends(get_tenant_db),
+):
+    sheet_status = await services.approve_score_sheet(
+        db,
+        _school_id(current_user),
+        req.academic_term_id,
+        req.class_subject_id,
+        current_user,
+        _audit_context(request, current_user),
+    )
+    return SuccessResponse[ScoreSheetStatusResponse](
+        data=ScoreSheetStatusResponse.model_validate(sheet_status)
+    )
+
+
+@router.post(
+    "/unlock",
+    response_model=SuccessResponse[ScoreSheetStatusResponse],
+)
+async def unlock_score_sheet(
+    req: ScoreSheetUnlockRequest,
+    request: Request,
+    current_user: User = Depends(get_current_authenticated_user),
+    db: AsyncSession = Depends(get_tenant_db),
+):
+    sheet_status = await services.unlock_score_sheet(
+        db,
+        _school_id(current_user),
+        req.academic_term_id,
+        req.class_subject_id,
+        req.reason,
+        current_user,
+        _audit_context(request, current_user),
+    )
+    return SuccessResponse[ScoreSheetStatusResponse](
+        data=ScoreSheetStatusResponse.model_validate(sheet_status)
+    )
+
+
+@router.get("/mark-book/export")
+async def export_mark_book(
+    class_subject_id: UUID | None = Query(None),
+    all_arms: bool = Query(False),
+    class_group_id: UUID | None = Query(None),
+    academic_session_id: UUID | None = Query(None),
+    subject_id: UUID | None = Query(None),
+    academic_level_id: UUID | None = Query(None),
+    current_user: User = Depends(get_current_authenticated_user),
+    db: AsyncSession = Depends(get_tenant_db),
+):
+    file_bytes, filename, media_type = await services.export_mark_book(
+        db,
+        _school_id(current_user),
+        current_user,
+        class_subject_id=class_subject_id,
+        all_arms=all_arms,
+        class_group_id=class_group_id,
+        academic_session_id=academic_session_id,
+        subject_id=subject_id,
+        academic_level_id=academic_level_id,
+    )
+    return StreamingResponse(
+        BytesIO(file_bytes),
+        media_type=media_type,
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )

@@ -38,6 +38,7 @@ from app.modules.distribution.router import (
     results_router,
     webhooks_router,
 )
+from app.modules.finances.router import router as finances_router
 from app.modules.identity.router import router as identity_router
 from app.modules.identity.seed import seed_system_permissions
 from app.modules.publication.router import router as publication_router
@@ -166,6 +167,7 @@ def create_app() -> FastAPI:
     app.include_router(webhooks_router, prefix="/api/v1")
     app.include_router(audit_router, prefix="/api/v1")
     app.include_router(timetable_router, prefix="/api/v1")
+    app.include_router(finances_router, prefix="/api/v1")
 
     # Healthcheck
     @app.get("/api/v1/health", tags=["System"])

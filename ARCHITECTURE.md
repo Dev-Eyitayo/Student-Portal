@@ -1186,7 +1186,7 @@ Because FastAPI lacks Django's built-in administration dashboard, we integrate *
 
 - **Base URI:** `/api/v1/`
 - **Mandatory domain namespace:** every route must start with `/api/v1/<domain>/...`. The only exception is the system health route, `/api/v1/health`.
-- **Allowed domains:** `identity`, `structure`, `students`, `enrollments`, `subjects`, `class-subjects`, `assessments`, `computation`, `publication`, `results`, and `audit`.
+- **Allowed domains:** `identity`, `structure`, `students`, `enrollments`, `subjects`, `class-subjects`, `assessments`, `computation`, `publication`, `results`, `audit`, `timetable`, and `finances`.
 - **Resource segments:** use lowercase, plural, kebab-case nouns (for example `/class-subjects`, `/teacher-assignments`, `/subject-registrations`).
 - **Identifiers:** use named path parameters such as `{student_id}`, `{class_subject_id}`, and `{enrollment_id}`. Never use generic `{id}` in new routes.
 - **Nesting:** nest a resource only when it cannot exist without its parent (for example, terms under sessions, teacher assignments under class subjects, and subject registrations under enrollments).

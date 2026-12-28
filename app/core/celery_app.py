@@ -18,6 +18,7 @@ celery_app = Celery(
         "app.modules.distribution.tasks",
         "app.modules.timetable.tasks",
         "app.modules.academic_structure.tasks",
+        "app.modules.finances.tasks",
     ],
 )
 
@@ -49,11 +50,17 @@ celery_app.conf.update(
         "app.modules.students.tasks.process_student_bulk_import": {"queue": "bulk_imports"},
         "app.modules.timetable.tasks.generate_timetable_task": {"queue": "default"},
         "app.modules.academic_structure.tasks.promote_class_group_task": {"queue": "default"},
+        "app.modules.finances.tasks.dispatch_overdue_fee_penalties": {"queue": "default"},
+        "app.modules.finances.tasks.apply_school_overdue_penalties": {"queue": "default"},
     },
     beat_schedule={
         "dispatch-due-result-email-schedules": {
             "task": "app.modules.distribution.tasks.dispatch_due_result_email_schedules",
             "schedule": 60.0,
+        },
+        "dispatch-overdue-fee-penalties": {
+            "task": "app.modules.finances.tasks.dispatch_overdue_fee_penalties",
+            "schedule": 86400.0,
         },
     },
 )
