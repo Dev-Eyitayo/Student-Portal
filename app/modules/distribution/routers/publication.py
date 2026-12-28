@@ -44,8 +44,10 @@ def _client_ip(request: Request) -> str | None:
     return get_client_ip(request)
 
 
+publication_distribution_router = APIRouter(
+    prefix="/publication", tags=["Result Publication & Distribution"]
+)
 
-publication_distribution_router = APIRouter(prefix="/publication", tags=["Result Publication & Distribution"])
 
 @publication_distribution_router.get(
     "/report-cards",
@@ -393,5 +395,3 @@ async def export_result_links_csv_route(
             "Cache-Control": "no-store",
         },
     )
-
-

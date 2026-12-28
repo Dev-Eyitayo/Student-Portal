@@ -31,6 +31,7 @@ ASSIGNABLE_TEACHER_ROLES = {"TEACHER", "ACADEMIC_OFFICER", "SCHOOL_ADMIN"}
 AUTO_REGISTER_TRADE_SUBJECT = "TRADE_ELECTIVE"
 AUTO_REGISTER_FREE_ELECTIVE = "FREE_ELECTIVE"
 
+
 async def get_teacher_subject_qualifications(
     db: AsyncSession,
     school_id: UUID,

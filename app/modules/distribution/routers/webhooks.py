@@ -1,6 +1,5 @@
 """Email delivery webhook routes."""
 
-
 from fastapi import APIRouter, Depends, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -19,8 +18,8 @@ def _client_ip(request: Request) -> str | None:
     return get_client_ip(request)
 
 
-
 webhooks_router = APIRouter(prefix="/webhooks", tags=["Email Webhooks"])
+
 
 @webhooks_router.post(
     "/senviok",

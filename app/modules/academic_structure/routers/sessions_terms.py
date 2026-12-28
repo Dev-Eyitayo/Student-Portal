@@ -28,6 +28,7 @@ from app.modules.identity.models import User
 
 router = APIRouter()
 
+
 @router.get("/sessions", response_model=SuccessResponse[Page[SessionResponse]])
 async def list_sessions(
     page: int = Query(1, ge=1),
@@ -254,5 +255,3 @@ async def retire_term(
             )
         )
     )
-
-

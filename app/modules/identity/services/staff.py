@@ -65,6 +65,7 @@ from app.modules.identity.services.rbac import (
 
 logger = logging.getLogger(__name__)
 
+
 async def invite_staff_member(
     db: AsyncSession,
     school_id: UUID,
@@ -480,7 +481,6 @@ async def accept_staff_invitation(
     return user, tokens
 
 
-
 async def deactivate_user(
     db: AsyncSession,
     school_id: UUID,
@@ -673,7 +673,6 @@ async def admin_send_password_reset(
     )
     await db.commit()
     return user
-
 
 
 async def get_staff_profile_detail(
@@ -1037,7 +1036,6 @@ async def list_school_users(
     return items, meta, summary
 
 
-
 async def update_my_profile(
     db: AsyncSession,
     user: User,
@@ -1112,7 +1110,6 @@ async def get_assigned_class_groups(
         .scalars()
         .all()
     )
-
 
 
 async def update_school_user(
@@ -1215,5 +1212,3 @@ async def update_school_user(
         "last_login_at": target.last_login_at,
         "created_at": target.created_at,
     }
-
-

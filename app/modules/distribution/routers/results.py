@@ -21,8 +21,8 @@ def _client_ip(request: Request) -> str | None:
     return get_client_ip(request)
 
 
-
 results_router = APIRouter(prefix="/results", tags=["Result Verification & Delivery"])
+
 
 @results_router.get(
     "/verify/{token}",
@@ -52,5 +52,3 @@ async def verify_result_token(
 async def verify_qr(payload: str = Query(...)):
     result = services.verify_qr_payload(payload)
     return SuccessResponse[QrVerifyResponse](data=result)
-
-

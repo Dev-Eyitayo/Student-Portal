@@ -48,6 +48,7 @@ from app.modules.identity.services.helpers import _scope_audit_to_school
 
 logger = logging.getLogger(__name__)
 
+
 def _get_redis_client():
     import app.modules.identity.services as _identity_services
 
@@ -337,7 +338,6 @@ async def refresh_user_tokens(db: AsyncSession, refresh_token: str) -> tuple[Tok
     return tokens, remember_me
 
 
-
 async def change_my_password(
     db: AsyncSession,
     user: User,
@@ -354,7 +354,6 @@ async def change_my_password(
         )
     db_user.password_hash = await asyncio.to_thread(hash_password, new_password)
     await db.commit()
-
 
 
 async def _enforce_email_rate_limit(
@@ -1123,5 +1122,3 @@ def create_mfa_challenge_response(user: User, remember_me: bool = False) -> Toke
         mfa_required=True,
         mfa_token=create_mfa_pending_token(str(user.id), remember_me=remember_me),
     )
-
-

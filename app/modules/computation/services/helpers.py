@@ -34,7 +34,6 @@ from app.modules.subjects.models import (
 TERM_KEYS = {1: "first_term", 2: "second_term", 3: "third_term"}
 
 
-
 async def _commit_or_conflict(
     db: AsyncSession,
     *,
@@ -507,5 +506,3 @@ async def _prior_overall_percentages(
             )
             result[key][TERM_KEYS[term_order]] = card.overall_percentage
     return result
-
-

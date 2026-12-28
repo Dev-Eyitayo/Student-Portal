@@ -8,6 +8,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, Request, status
 from fastapi.responses import StreamingResponse
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.dependencies import (
@@ -15,7 +16,14 @@ from app.core.dependencies import (
     get_tenant_db,
     require_school_id,
 )
-from app.core.permissions import require_permission
+from app.core.exceptions import InsufficientPermissionException
+from app.core.permissions import (
+    PermissionScope,
+    get_permission_scope,
+    require_permission,
+    require_scoped_permission,
+)
+from app.modules.academic_structure.models import ClassGroup
 from app.modules.audit.services import AuditContext
 from app.modules.common.schemas import Page, SuccessResponse
 from app.modules.finances import services
@@ -52,6 +60,7 @@ from app.modules.finances.schemas import (
     WaivePenaltyRequest,
 )
 from app.modules.identity.models import User
+from app.modules.students.models import StudentEnrollment
 
 router = APIRouter()
 
@@ -64,6 +73,42 @@ def _audit(user: User, request: Request) -> AuditContext:
     )
 
 
+async def _require_finances_scope(
+    db: AsyncSession, current_user: User, *codes: str
+) -> PermissionScope:
+    for code in codes:
+        scope = await get_permission_scope(db, current_user, code)
+        if scope.has_any_access:
+            return scope
+    raise InsufficientPermissionException(permission_code=codes[0])
+
+
+async def _require_student_finances_scope(
+    db: AsyncSession, current_user: User, permission_code: str, student_id: UUID
+) -> None:
+    cg = (
+        await db.execute(
+            select(ClassGroup)
+            .join(StudentEnrollment, StudentEnrollment.class_group_id == ClassGroup.id)
+            .where(
+                StudentEnrollment.student_id == student_id,
+                StudentEnrollment.school_id == require_school_id(current_user),
+                StudentEnrollment.deleted_at.is_(None),
+            )
+            .order_by(StudentEnrollment.created_at.desc())
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    await require_scoped_permission(
+        db,
+        current_user,
+        permission_code,
+        department_id=cg.department_id if cg else None,
+        academic_level_id=cg.academic_level_id if cg else None,
+        class_group_id=cg.id if cg else None,
+    )
+
+
 # ---------------------------------------------------------------------------
 # Settings & Settlement Accounts
 # ---------------------------------------------------------------------------
@@ -72,12 +117,14 @@ def _audit(user: User, request: Request) -> AuditContext:
 @router.get(
     "/settings",
     response_model=SuccessResponse[SchoolFinanceSettingsResponse],
-    dependencies=[Depends(require_permission("finances:read"))],
 )
 async def get_settings(
     current_user: User = Depends(get_current_authenticated_user),
     db: AsyncSession = Depends(get_tenant_db),
 ):
+    await _require_finances_scope(
+        db, current_user, "finances:read", "finances:collect", "finances:manage"
+    )
     data = await services.get_finance_settings(db, require_school_id(current_user))
     return SuccessResponse[SchoolFinanceSettingsResponse](data=data)
 
@@ -102,12 +149,14 @@ async def update_settings(
 @router.get(
     "/settlement-accounts",
     response_model=SuccessResponse[list[SettlementAccountResponse]],
-    dependencies=[Depends(require_permission("finances:read"))],
 )
 async def list_settlement_accounts(
     current_user: User = Depends(get_current_authenticated_user),
     db: AsyncSession = Depends(get_tenant_db),
 ):
+    await _require_finances_scope(
+        db, current_user, "finances:read", "finances:collect", "finances:manage"
+    )
     data = await services.list_settlement_accounts(db, require_school_id(current_user))
     return SuccessResponse[list[SettlementAccountResponse]](data=data)
 
@@ -137,12 +186,14 @@ async def upsert_settlement_account(
 @router.get(
     "/fee-categories",
     response_model=SuccessResponse[list[FeeCategoryResponse]],
-    dependencies=[Depends(require_permission("finances:read"))],
 )
 async def list_fee_categories(
     current_user: User = Depends(get_current_authenticated_user),
     db: AsyncSession = Depends(get_tenant_db),
 ):
+    await _require_finances_scope(
+        db, current_user, "finances:read", "finances:collect", "finances:manage"
+    )
     data = await services.list_fee_categories(db, require_school_id(current_user))
     return SuccessResponse[list[FeeCategoryResponse]](data=data)
 
@@ -168,12 +219,14 @@ async def create_fee_category(
 @router.get(
     "/fee-items",
     response_model=SuccessResponse[list[FeeItemResponse]],
-    dependencies=[Depends(require_permission("finances:read"))],
 )
 async def list_fee_items(
     current_user: User = Depends(get_current_authenticated_user),
     db: AsyncSession = Depends(get_tenant_db),
 ):
+    await _require_finances_scope(
+        db, current_user, "finances:read", "finances:collect", "finances:manage"
+    )
     data = await services.list_fee_items(db, require_school_id(current_user))
     return SuccessResponse[list[FeeItemResponse]](data=data)
 
@@ -219,13 +272,15 @@ async def create_anytime_fee(
 @router.get(
     "/fee-schedules",
     response_model=SuccessResponse[list[FeeScheduleResponse]],
-    dependencies=[Depends(require_permission("finances:read"))],
 )
 async def list_fee_schedules(
     academic_term_id: UUID = Query(...),
     current_user: User = Depends(get_current_authenticated_user),
     db: AsyncSession = Depends(get_tenant_db),
 ):
+    await _require_finances_scope(
+        db, current_user, "finances:read", "finances:collect", "finances:manage"
+    )
     data = await services.list_fee_schedules(db, require_school_id(current_user), academic_term_id)
     return SuccessResponse[list[FeeScheduleResponse]](data=data)
 
@@ -350,7 +405,6 @@ async def apply_fee_schedule(
 @router.get(
     "/invoices",
     response_model=SuccessResponse[Page[StudentFeeInvoiceResponse]],
-    dependencies=[Depends(require_permission("finances:read"))],
 )
 async def list_invoices(
     academic_term_id: UUID | None = Query(None),
@@ -364,6 +418,7 @@ async def list_invoices(
     current_user: User = Depends(get_current_authenticated_user),
     db: AsyncSession = Depends(get_tenant_db),
 ):
+    scope = await _require_finances_scope(db, current_user, "finances:read")
     items, meta = await services.list_invoices_paginated(
         db,
         require_school_id(current_user),
@@ -373,6 +428,7 @@ async def list_invoices(
         department_id=department_id,
         status_filter=status_filter,
         search=search,
+        scope=scope,
         page=page,
         page_size=page_size,
     )
@@ -472,7 +528,6 @@ async def waive_penalty(
 @router.get(
     "/payments",
     response_model=SuccessResponse[Page[FeePaymentResponse]],
-    dependencies=[Depends(require_permission("finances:read"))],
 )
 async def list_payments(
     channel: str | None = Query(None),
@@ -486,6 +541,7 @@ async def list_payments(
     current_user: User = Depends(get_current_authenticated_user),
     db: AsyncSession = Depends(get_tenant_db),
 ):
+    scope = await _require_finances_scope(db, current_user, "finances:read")
     items, meta = await services.list_payments_paginated(
         db,
         require_school_id(current_user),
@@ -495,6 +551,7 @@ async def list_payments(
         search=search,
         date_from=date_from,
         date_to=date_to,
+        scope=scope,
         page=page,
         page_size=page_size,
     )
@@ -507,7 +564,6 @@ async def list_payments(
     "/payments",
     response_model=SuccessResponse[FeePaymentResponse],
     status_code=status.HTTP_201_CREATED,
-    dependencies=[Depends(require_permission("finances:collect"))],
 )
 async def record_manual_payment(
     req: ManualPaymentCreateRequest,
@@ -515,6 +571,7 @@ async def record_manual_payment(
     current_user: User = Depends(get_current_authenticated_user),
     db: AsyncSession = Depends(get_tenant_db),
 ):
+    await _require_student_finances_scope(db, current_user, "finances:collect", req.student_id)
     payment = await services.record_manual_payment(
         db, require_school_id(current_user), req, _audit(current_user, request)
     )
@@ -542,27 +599,29 @@ async def void_payment(
 @router.get(
     "/payments/{payment_id}/receipt",
     response_model=SuccessResponse[PaymentReceiptResponse],
-    dependencies=[Depends(require_permission("finances:read"))],
 )
 async def get_payment_receipt(
     payment_id: UUID,
     current_user: User = Depends(get_current_authenticated_user),
     db: AsyncSession = Depends(get_tenant_db),
 ):
+    scope = await _require_finances_scope(db, current_user, "finances:read")
     data = await services.get_payment_receipt(db, require_school_id(current_user), payment_id)
+    if not scope.unscoped:
+        await _require_student_finances_scope(db, current_user, "finances:read", data.student_id)
     return SuccessResponse[PaymentReceiptResponse](data=data)
 
 
 @router.get(
     "/students/{student_id}/ledger",
     response_model=SuccessResponse[StudentFinanceLedgerResponse],
-    dependencies=[Depends(require_permission("finances:read"))],
 )
 async def get_student_ledger(
     student_id: UUID,
     current_user: User = Depends(get_current_authenticated_user),
     db: AsyncSession = Depends(get_tenant_db),
 ):
+    await _require_student_finances_scope(db, current_user, "finances:read", student_id)
     data = await services.get_student_finance_ledger(
         db, require_school_id(current_user), student_id
     )
@@ -572,13 +631,13 @@ async def get_student_ledger(
 @router.post(
     "/students/{student_id}/pay-link",
     response_model=SuccessResponse[CheckoutTokenCreateResponse],
-    dependencies=[Depends(require_permission("finances:collect"))],
 )
 async def create_student_pay_link(
     student_id: UUID,
     current_user: User = Depends(get_current_authenticated_user),
     db: AsyncSession = Depends(get_tenant_db),
 ):
+    await _require_student_finances_scope(db, current_user, "finances:collect", student_id)
     data = await services.create_payment_checkout_token(
         db, require_school_id(current_user), student_id
     )
@@ -588,7 +647,6 @@ async def create_student_pay_link(
 @router.get(
     "/summary",
     response_model=SuccessResponse[FinanceSummaryResponse],
-    dependencies=[Depends(require_permission("finances:read"))],
 )
 async def get_summary(
     academic_term_id: UUID | None = Query(None),
@@ -600,6 +658,7 @@ async def get_summary(
     current_user: User = Depends(get_current_authenticated_user),
     db: AsyncSession = Depends(get_tenant_db),
 ):
+    scope = await _require_finances_scope(db, current_user, "finances:read")
     data = await services.get_finance_summary(
         db,
         require_school_id(current_user),
@@ -609,6 +668,7 @@ async def get_summary(
         department_id=department_id,
         status_filter=status_filter,
         search=search,
+        scope=scope,
     )
     return SuccessResponse[FinanceSummaryResponse](data=data)
 

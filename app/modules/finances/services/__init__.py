@@ -42,6 +42,7 @@ from app.modules.finances.services.setup import (
     list_fee_items,
     list_fee_schedules,
     list_settlement_accounts,
+    update_fee_schedule,
     update_finance_settings,
     upsert_settlement_account,
 )
@@ -78,6 +79,7 @@ __all__ = [
     "public_lookup_student_bill",
     "record_manual_payment",
     "settle_online_payment",
+    "update_fee_schedule",
     "update_finance_settings",
     "upsert_settlement_account",
     "void_payment",

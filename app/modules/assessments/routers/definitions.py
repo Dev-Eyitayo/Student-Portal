@@ -46,7 +46,6 @@ def _audit_context(request: Request, current_user: User) -> AuditContext:
 # --------------------------------------------------------------------------
 
 
-
 @router.get(
     "/definitions",
     response_model=SuccessResponse[Page[AssessmentDefinitionResponse]],
@@ -211,5 +210,3 @@ async def update_definition(
 # --------------------------------------------------------------------------
 # Score sheet read + bulk entry
 # --------------------------------------------------------------------------
-
-

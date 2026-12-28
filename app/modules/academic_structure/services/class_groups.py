@@ -45,6 +45,7 @@ from app.modules.subjects.models import ClassSubject, TeacherAssignment
 
 CLASS_TEACHER_ROLES = {"TEACHER", "ACADEMIC_OFFICER", "SCHOOL_ADMIN"}
 
+
 def _class_group_query(
     school_id: UUID,
     *,
@@ -157,7 +158,6 @@ async def list_class_groups(
     include_retired: bool,
     has_class_teacher: bool | None = None,
 ) -> tuple[list[ClassGroup], PageMeta, ClassGroupListSummary]:
-
 
     scope = await get_permission_scope(db, current_user, "structure:manage")
     stmt = _class_group_query(
@@ -522,5 +522,3 @@ async def retire_class_group(
     )
     await db.refresh(class_group)
     return class_group
-
-

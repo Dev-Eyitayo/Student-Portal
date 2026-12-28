@@ -76,9 +76,7 @@ async def initialize_online_checkout(
     tuition_amt = quantize_money(req.amount)
     open_bal = (
         await db.scalar(
-            select(
-                func.coalesce(func.sum(StudentFeeInvoice.balance_due), Decimal("0.00"))
-            ).where(
+            select(func.coalesce(func.sum(StudentFeeInvoice.balance_due), Decimal("0.00"))).where(
                 StudentFeeInvoice.school_id == school_id,
                 StudentFeeInvoice.student_id == student.id,
                 StudentFeeInvoice.status != "VOID",
@@ -366,5 +364,3 @@ async def public_lookup_student_bill(
         )
     finally:
         reset_tenant_scope(tokens)
-
-

@@ -96,9 +96,7 @@ async def _try_published_broadsheet(
         await db.execute(
             select(
                 func.avg(TermReportCard.overall_percentage),
-                func.sum(
-                    case((TermReportCard.overall_percentage >= pass_mark, 1), else_=0)
-                ),
+                func.sum(case((TermReportCard.overall_percentage >= pass_mark, 1), else_=0)),
             )
             .join(StudentEnrollment, TermReportCard.student_enrollment_id == StudentEnrollment.id)
             .where(
@@ -240,7 +238,9 @@ async def _try_published_broadsheet(
             )
         )
 
-    total_pages = max(1, (published_count + page_size - 1) // page_size) if published_count > 0 else 0
+    total_pages = (
+        max(1, (published_count + page_size - 1) // page_size) if published_count > 0 else 0
+    )
     return BroadsheetResponse(
         academic_term_id=term.id,
         class_group_id=class_group_id,

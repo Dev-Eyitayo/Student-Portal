@@ -56,6 +56,7 @@ from app.modules.subjects.services import (
 
 CLASS_TEACHER_ROLES = {"TEACHER", "ACADEMIC_OFFICER", "SCHOOL_ADMIN"}
 
+
 def _resolve_structure_template_id(req: StructureTemplateApplyRequest) -> str:
     if req.template_id is not None:
         return req.template_id
@@ -585,9 +586,7 @@ async def rollover_session(
 ) -> SessionRolloverResponse:
     """Idempotently copy class arms, offerings, class subjects, and active teachers into a session."""
     if req.source_session_id == target_session_id:
-        raise ValidationException(
-            "Please choose a different previous session to copy from."
-        )
+        raise ValidationException("Please choose a different previous session to copy from.")
 
     sessions = (
         (

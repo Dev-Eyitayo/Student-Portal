@@ -154,7 +154,6 @@ async def create_enrollment(
     return await _get_enrollment(db, school_id, enrollment.id)
 
 
-
 async def get_enrollment(
     db: AsyncSession,
     school_id: UUID,
@@ -534,5 +533,3 @@ async def update_enrollment_electives(
     )
     await db.commit()
     return await get_enrollment_subjects(db, school_id, enrollment_id, current_user)
-
-

@@ -39,8 +39,10 @@ def _audit_context(request: Request, current_user: User) -> AuditContext:
 # --------------------------------------------------------------------------
 
 
+enrollment_registrations_router = APIRouter(
+    prefix="/enrollments", tags=["Student Subject Registrations"]
+)
 
-enrollment_registrations_router = APIRouter(prefix="/enrollments", tags=["Student Subject Registrations"])
 
 @enrollment_registrations_router.get(
     "/{enrollment_id}/subject-registrations",

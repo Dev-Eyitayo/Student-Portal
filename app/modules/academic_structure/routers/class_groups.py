@@ -41,6 +41,7 @@ from app.modules.subjects.schemas import ClassGroupSubjectItem
 
 class_groups_router = APIRouter(prefix="/structure/class-groups", tags=["Academic Structure"])
 
+
 @class_groups_router.get(
     "",
     response_model=SuccessResponse[ClassGroupListResponse],
@@ -239,7 +240,6 @@ async def retire_class_group(
     )
 
 
-
 @class_groups_router.get(
     "/{class_group_id}/attendance",
     response_model=SuccessResponse[ClassAttendanceRosterResponse],
@@ -286,7 +286,6 @@ async def get_class_attendance_summary(
     return SuccessResponse[list[ClassAttendanceSummaryRow]](
         data=[ClassAttendanceSummaryRow.model_validate(row) for row in rows]
     )
-
 
 
 @class_groups_router.post(
@@ -351,5 +350,3 @@ async def list_class_group_subjects(
         current_user,
     )
     return SuccessResponse[list[ClassGroupSubjectItem]](data=items)
-
-

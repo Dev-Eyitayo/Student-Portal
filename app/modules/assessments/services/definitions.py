@@ -173,7 +173,6 @@ async def list_definitions(
     return await paginate(db, stmt, page=page, page_size=page_size)
 
 
-
 async def create_definition(
     db: AsyncSession,
     school_id: UUID,
@@ -333,7 +332,6 @@ async def delete_definition(
     )
     await db.commit()
     return f"{removed_name} has been removed."
-
 
 
 async def bulk_create_definitions(
@@ -673,5 +671,3 @@ async def bulk_update_definitions(
 # --------------------------------------------------------------------------
 # Score Sheet (read + bulk entry)
 # --------------------------------------------------------------------------
-
-

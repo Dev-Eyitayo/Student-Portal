@@ -49,8 +49,8 @@ def _audit_context(request: Request, current_user: User) -> AuditContext:
 # --------------------------------------------------------------------------
 
 
-
 router = APIRouter(prefix="/subjects", tags=["Subjects"])
+
 
 @router.get(
     "/canonical",
@@ -328,5 +328,3 @@ async def retire_subject(
 # --------------------------------------------------------------------------
 # Class subjects
 # --------------------------------------------------------------------------
-
-

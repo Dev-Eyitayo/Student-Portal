@@ -470,7 +470,6 @@ async def delete_scheduling_rule(
 # ---------------------------------------------------------------------------
 
 
-
 async def list_sync_groups(
     db: AsyncSession, school_id: UUID, academic_session_id: UUID | None = None
 ) -> list[SyncGroupResponse]:
@@ -687,5 +686,3 @@ async def delete_teacher_availability(
 # ---------------------------------------------------------------------------
 # Timetables (Schedules), Generation, Manual Edits, Publish, Clone & Views
 # ---------------------------------------------------------------------------
-
-

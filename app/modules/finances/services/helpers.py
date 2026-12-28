@@ -140,7 +140,6 @@ async def _ensure_default_categories(db: AsyncSession, school_id: UUID) -> list[
 # ---------------------------------------------------------------------------
 
 
-
 def _recalculate_invoice_totals(invoice: StudentFeeInvoice) -> None:
     active_items = [i for i in invoice.items if i.status == "ACTIVE" and i.deleted_at is None]
     subtotal = quantize_money(sum((i.amount for i in active_items), Decimal("0.00")))
@@ -199,5 +198,3 @@ async def _apply_available_credit_to_invoice(
         )
     )
     return to_apply
-
-

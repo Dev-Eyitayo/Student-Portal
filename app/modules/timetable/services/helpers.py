@@ -72,7 +72,6 @@ def _serialize_bell_schedule(schedule: BellSchedule) -> BellScheduleResponse:
     )
 
 
-
 def _serialize_sync_group(sg: TimetableSyncGroup) -> SyncGroupResponse:
     return SyncGroupResponse(
         id=sg.id,
@@ -82,7 +81,6 @@ def _serialize_sync_group(sg: TimetableSyncGroup) -> SyncGroupResponse:
         sync_type=sg.sync_type,
         class_subject_ids=[item.class_subject_id for item in sg.items if item.deleted_at is None],
     )
-
 
 
 async def _get_timetable_or_404(db: AsyncSession, school_id: UUID, timetable_id: UUID) -> Timetable:
@@ -98,7 +96,6 @@ async def _get_timetable_or_404(db: AsyncSession, school_id: UUID, timetable_id:
     if row is None:
         raise ResourceNotFoundException("timetable", timetable_id)
     return row
-
 
 
 def _resolve_rule_for_class_subject(
@@ -144,7 +141,6 @@ def _resolve_rule_for_class_subject(
     )
 
 
-
 _MANUAL_REVIEW_EXPLANATIONS = {
     "TEACHER_BOOKED": (
         "This teacher is double-booked across two different subjects, not two arms of the "
@@ -174,8 +170,6 @@ _MANUAL_REVIEW_EXPLANATIONS = {
     ),
     "MISSING_BELL_SCHEDULE": "Create a bell schedule for this category first.",
 }
-
-
 
 
 def _manual_review_reason(code: str | None) -> str:
@@ -234,5 +228,3 @@ def _effective_rule_values(rule: SubjectSchedulingRule | None, subj: Subject) ->
         "preferred_room_id": rule.preferred_room_id if rule else None,
         "room_only_for_double_periods": rule.room_only_for_double_periods if rule else True,
     }
-
-

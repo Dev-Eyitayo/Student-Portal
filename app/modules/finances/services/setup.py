@@ -609,5 +609,3 @@ async def clone_fee_schedules(
 # ---------------------------------------------------------------------------
 # Invoice Calculation, Anytime Mid-Term Fee Application & Bulk Generation
 # ---------------------------------------------------------------------------
-
-

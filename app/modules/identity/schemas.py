@@ -146,6 +146,14 @@ class AssignedClassGroupSummary(BaseModel):
     class_arm_id: UUID
 
 
+class PermissionScopeItem(BaseModel):
+    permission_code: str
+    scope_type: str
+    department_id: UUID | None = None
+    academic_level_id: UUID | None = None
+    class_group_id: UUID | None = None
+
+
 class MeResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -167,6 +175,7 @@ class MeResponse(BaseModel):
     privacy_version: str | None = None
     staff_profile: StaffProfileResponse | None = None
     permissions: list[str] = Field(default_factory=list)
+    permission_scopes: list[PermissionScopeItem] = Field(default_factory=list)
     assigned_class_groups: list[AssignedClassGroupSummary] = Field(default_factory=list)
 
 

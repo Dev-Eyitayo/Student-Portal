@@ -48,8 +48,10 @@ def _audit_context(request: Request, current_user: User) -> AuditContext:
 # --------------------------------------------------------------------------
 
 
+class_subjects_router = APIRouter(
+    prefix="/class-subjects", tags=["Class Subjects & Teacher Assignments"]
+)
 
-class_subjects_router = APIRouter(prefix="/class-subjects", tags=["Class Subjects & Teacher Assignments"])
 
 @class_subjects_router.get(
     "",
@@ -313,5 +315,3 @@ async def bulk_register_subject(
             ],
         )
     )
-
-

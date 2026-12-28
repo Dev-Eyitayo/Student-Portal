@@ -50,6 +50,7 @@ ASSIGNABLE_TEACHER_ROLES = {"TEACHER", "ACADEMIC_OFFICER", "SCHOOL_ADMIN"}
 AUTO_REGISTER_TRADE_SUBJECT = "TRADE_ELECTIVE"
 AUTO_REGISTER_FREE_ELECTIVE = "FREE_ELECTIVE"
 
+
 async def _class_subject_active_usage_count(db: AsyncSession, class_subject_id: UUID) -> int:
     assignments = await db.execute(
         select(func.count()).where(
@@ -678,7 +679,6 @@ async def bulk_assign_teacher(
 # --------------------------------------------------------------------------
 
 
-
 async def is_teacher_assigned_to_class_subject(
     db: AsyncSession,
     school_id: UUID,
@@ -866,5 +866,3 @@ async def list_class_group_subjects(
 # from the Staff page; used to soft-filter (prioritize, never hide) the
 # teacher pool offered when assigning a subject teacher to a class arm.
 # --------------------------------------------------------------------------
-
-

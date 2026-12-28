@@ -85,7 +85,6 @@ def _client_ip(request: Request) -> str:
     return get_client_ip(request) or "0.0.0.0"
 
 
-
 @router.post(
     "/users/{user_id}/permissions",
     response_model=SuccessResponse[UserPermissionGrantResponse],
@@ -150,7 +149,6 @@ async def revoke_permission(
     return SuccessResponse[MessageResponse](
         data=MessageResponse(message="The permission grant has been successfully revoked.")
     )
-
 
 
 @router.get(
@@ -309,5 +307,3 @@ async def delete_school_role(
     return SuccessResponse[MessageResponse](
         data=MessageResponse(message="The custom role has been deleted.")
     )
-
-

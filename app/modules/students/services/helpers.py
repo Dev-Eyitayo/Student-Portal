@@ -59,7 +59,6 @@ ENROLLMENT_STATUS_TRANSITIONS = {
 }
 
 
-
 async def _commit_or_conflict(
     db: AsyncSession,
     *,
@@ -368,7 +367,6 @@ async def _resolve_allowed_class_group_ids(
     return None
 
 
-
 async def _resolve_or_create_guardian(
     db: AsyncSession,
     school_id: UUID,
@@ -460,7 +458,6 @@ async def _attach_primary_guardian_ids(
         s.primary_guardian_id = by_student.get(s.id)
 
 
-
 async def _require_enrollment_scope(
     db: AsyncSession,
     current_user: User,
@@ -475,5 +472,3 @@ async def _require_enrollment_scope(
         academic_level_id=enrollment.class_group.academic_level_id,
         class_group_id=enrollment.class_group_id,
     )
-
-

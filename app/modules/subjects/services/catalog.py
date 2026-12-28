@@ -46,6 +46,7 @@ ASSIGNABLE_TEACHER_ROLES = {"TEACHER", "ACADEMIC_OFFICER", "SCHOOL_ADMIN"}
 AUTO_REGISTER_TRADE_SUBJECT = "TRADE_ELECTIVE"
 AUTO_REGISTER_FREE_ELECTIVE = "FREE_ELECTIVE"
 
+
 async def list_canonical_subjects(
     db: AsyncSession,
     *,
@@ -75,7 +76,6 @@ async def list_canonical_subjects(
         CanonicalSubject.name.asc(),
     )
     return list((await db.execute(stmt)).scalars().all())
-
 
 
 async def list_subjects(
@@ -663,5 +663,3 @@ async def retire_offering(
 # --------------------------------------------------------------------------
 # Class Subjects
 # --------------------------------------------------------------------------
-
-

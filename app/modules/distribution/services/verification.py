@@ -42,6 +42,7 @@ from app.modules.subjects.models import ClassSubject, Subject, SubjectOffering
 
 VERIFY_RATE_LIMIT_PER_MINUTE = 20
 
+
 def _hash_token(token: str) -> str:
     return sha256(token.encode("utf-8")).hexdigest()
 
@@ -480,5 +481,3 @@ async def _build_verified_report_card_response(
         now=now,
     )
     return response, session, term, class_group, level, department_name
-
-

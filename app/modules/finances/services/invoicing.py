@@ -15,6 +15,7 @@ from app.core.exceptions import (
     ResourceNotFoundException,
     ValidationException,
 )
+from app.core.permissions import PermissionScope, build_scope_filter
 from app.modules.academic_structure.models import (
     AcademicLevel,
     AcademicTerm,
@@ -596,6 +597,7 @@ def _build_invoices_stmt(
     department_id: UUID | None = None,
     status_filter: str | None = None,
     search: str | None = None,
+    scope: PermissionScope | None = None,
 ):
     stmt = (
         select(StudentFeeInvoice, Student, ClassGroup, AcademicTerm)
@@ -636,6 +638,15 @@ def _build_invoices_stmt(
             | (Student.last_name.ilike(q))
             | (Student.admission_number.ilike(q))
             | (StudentFeeInvoice.invoice_number.ilike(q))
+        )
+    if scope is not None and not scope.unscoped:
+        stmt = stmt.where(
+            build_scope_filter(
+                scope,
+                department_column=ClassGroup.department_id,
+                academic_level_column=ClassGroup.academic_level_id,
+                class_group_column=ClassGroup.id,
+            )
         )
     return stmt
 
@@ -701,6 +712,7 @@ async def list_invoices_paginated(
     department_id: UUID | None = None,
     status_filter: str | None = None,
     search: str | None = None,
+    scope: PermissionScope | None = None,
     page: int = 1,
     page_size: int = 25,
 ) -> tuple[list[StudentFeeInvoiceResponse], PageMeta]:
@@ -713,9 +725,12 @@ async def list_invoices_paginated(
         department_id=department_id,
         status_filter=status_filter,
         search=search,
+        scope=scope,
     )
     total = int(
-        (await db.execute(select(func.count()).select_from(stmt.order_by(None).subquery()))).scalar_one()
+        (
+            await db.execute(select(func.count()).select_from(stmt.order_by(None).subquery()))
+        ).scalar_one()
     )
     paged_stmt = stmt.offset((page - 1) * page_size).limit(page_size)
     rows = (await db.execute(paged_stmt)).all()
@@ -884,9 +899,7 @@ async def waive_penalty_adjustment(
     if adj is None:
         raise ResourceNotFoundException("Fee adjustment", str(adjustment_id))
     if adj.adjustment_type != "LATE_PENALTY":
-        raise ValidationException(
-            "Only late payment penalties can be waived with this action."
-        )
+        raise ValidationException("Only late payment penalties can be waived with this action.")
     if adj.is_waived:
         raise ValidationException("This penalty has already been waived.")
 
@@ -943,5 +956,3 @@ async def waive_penalty_adjustment(
 # ---------------------------------------------------------------------------
 # Payments, Allocation, Void/Reversal & Receipts
 # ---------------------------------------------------------------------------
-
-

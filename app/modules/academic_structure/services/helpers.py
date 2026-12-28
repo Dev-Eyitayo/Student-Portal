@@ -25,6 +25,7 @@ from app.modules.students.models import StudentEnrollment
 
 CLASS_TEACHER_ROLES = {"TEACHER", "ACADEMIC_OFFICER", "SCHOOL_ADMIN"}
 
+
 async def _commit_or_conflict(
     db: AsyncSession,
     *,
@@ -485,5 +486,3 @@ async def _class_group_enrollment_count(
         StudentEnrollment.enrollment_status == "ENROLLED",
     )
     return (await db.execute(stmt)).scalar_one()
-
-

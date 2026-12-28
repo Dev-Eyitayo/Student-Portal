@@ -35,6 +35,7 @@ ASSIGNABLE_TEACHER_ROLES = {"TEACHER", "ACADEMIC_OFFICER", "SCHOOL_ADMIN"}
 AUTO_REGISTER_TRADE_SUBJECT = "TRADE_ELECTIVE"
 AUTO_REGISTER_FREE_ELECTIVE = "FREE_ELECTIVE"
 
+
 async def list_subject_registrations(
     db: AsyncSession,
     school_id: UUID,
@@ -432,5 +433,3 @@ async def get_registered_enrollment_ids_for_class_subject(
         StudentSubjectRegistration.is_active.is_(True),
     )
     return list((await db.execute(stmt)).scalars().all())
-
-

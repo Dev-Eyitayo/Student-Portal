@@ -481,7 +481,6 @@ _MANUAL_REVIEW_EXPLANATIONS = {
 }
 
 
-
 async def _find_alternate_room(
     db: AsyncSession, school_id: UUID, current_room_id: str | None
 ) -> Room | None:
@@ -1273,5 +1272,3 @@ async def run_timetable_generation(
     }
     await db.commit()
     return tt.generation_summary
-
-

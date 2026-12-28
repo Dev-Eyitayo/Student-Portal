@@ -22,6 +22,7 @@ from app.modules.identity.models import User
 
 dashboard_router = APIRouter(prefix="/structure/dashboard", tags=["Dashboard & Term Readiness"])
 
+
 @dashboard_router.get(
     "/admin",
     response_model=SuccessResponse[AdminDashboardResponse],

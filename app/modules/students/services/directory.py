@@ -228,7 +228,6 @@ async def get_students_summary(
     }
 
 
-
 async def create_student(
     db: AsyncSession,
     school_id: UUID,
@@ -472,7 +471,6 @@ async def update_student_status(
     return student
 
 
-
 @dataclass
 class StudentBulkProvisionResult:
     created: int
@@ -632,5 +630,3 @@ async def provision_student_batch(
         )
 
     return StudentBulkProvisionResult(created=len(students), errors=[])
-
-

@@ -46,7 +46,6 @@ def _audit(current_user: User, request: Request) -> AuditContext:
 # ---------------------------------------------------------------------------
 
 
-
 @router.get("/schedules", response_model=SuccessResponse[list[TimetableResponse]])
 async def list_schedules(
     academic_term_id: UUID | None = Query(None),
@@ -296,5 +295,3 @@ async def clone_schedule(
             db, require_school_id(current_user), timetable_id, _audit(current_user, request)
         )
     )
-
-

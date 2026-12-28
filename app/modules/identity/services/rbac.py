@@ -30,6 +30,7 @@ from app.modules.identity.services.helpers import (
 
 logger = logging.getLogger(__name__)
 
+
 async def grant_user_permission(
     db: AsyncSession,
     school_id: UUID,
@@ -155,7 +156,6 @@ async def revoke_user_permission(
     await db.commit()
 
 
-
 async def get_user_effective_permissions(db: AsyncSession, user: User) -> list[str]:
     """Returns the set of permission codes effective for the user."""
     if user.role in ("SUPER_ADMIN", "SCHOOL_ADMIN"):
@@ -177,6 +177,36 @@ async def get_user_effective_permissions(db: AsyncSession, user: User) -> list[s
 
     return sorted(list(set(role_perms).union(set(grant_perms))))
 
+
+async def get_user_permission_scopes(db: AsyncSession, user: User) -> list[dict[str, Any]]:
+    """Returns explicit UserPermissionGrant scope rows for permissions not granted by role."""
+    if user.role in ("SUPER_ADMIN", "SCHOOL_ADMIN") or user.school_id is None:
+        return []
+
+    role_perms, _ = await _get_role_permission_codes(db, user.school_id, user.role)
+    rows = (
+        await db.execute(
+            select(Permission.code, UserPermissionGrant)
+            .join(UserPermissionGrant, UserPermissionGrant.permission_id == Permission.id)
+            .where(
+                UserPermissionGrant.user_id == user.id,
+                UserPermissionGrant.school_id == user.school_id,
+                UserPermissionGrant.deleted_at.is_(None),
+            )
+        )
+    ).all()
+
+    return [
+        {
+            "permission_code": code,
+            "scope_type": grant.scope_type,
+            "department_id": grant.department_id,
+            "academic_level_id": grant.academic_level_id,
+            "class_group_id": grant.class_group_id,
+        }
+        for code, grant in rows
+        if code not in role_perms
+    ]
 
 
 async def list_permissions_catalog(db: AsyncSession) -> list[Permission]:
@@ -572,5 +602,3 @@ async def list_user_permission_grants(
         }
         for grant, perm in rows
     ]
-
-

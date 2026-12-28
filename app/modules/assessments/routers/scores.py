@@ -51,7 +51,6 @@ def _audit_context(request: Request, current_user: User) -> AuditContext:
 # --------------------------------------------------------------------------
 
 
-
 @router.get(
     "/sheets",
     response_model=SuccessResponse[ScoreSheetOverviewPageResponse],

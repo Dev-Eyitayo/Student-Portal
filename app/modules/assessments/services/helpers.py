@@ -41,7 +41,6 @@ ASSESSMENT_TYPE_BY_CODE = {
 TEACHER_OWNERSHIP_PERMISSIONS = {"scores:enter", "scores:submit"}
 
 
-
 async def _commit_or_conflict(
     db: AsyncSession,
     *,
@@ -270,7 +269,6 @@ async def _check_class_subject_access(
 # --------------------------------------------------------------------------
 
 
-
 async def _require_class_subject_scope(
     db: AsyncSession,
     current_user: User,
@@ -287,7 +285,6 @@ async def _require_class_subject_scope(
         academic_level_id=class_group.academic_level_id,
         class_group_id=class_group.id,
     )
-
 
 
 async def _resolve_target_class_subjects(
@@ -339,5 +336,3 @@ async def _resolve_target_class_subjects(
             )
         )
     return list((await db.execute(stmt)).scalars().all())
-
-

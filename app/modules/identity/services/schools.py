@@ -71,6 +71,7 @@ from app.modules.identity.services.helpers import (
 
 logger = logging.getLogger(__name__)
 
+
 async def register_school_with_admin(
     db: AsyncSession, req: SchoolCreateRequest, actor_ip: str = "0.0.0.0"
 ) -> tuple[School, User]:
@@ -584,7 +585,6 @@ async def save_school_branding_asset(
 async def get_school_branding(db: AsyncSession, school_id: UUID) -> SchoolBrandingResponse:
     school = await _get_school_for_setup(db, school_id)
     return _branding_response(school)
-
 
 
 async def build_school_archive_zip(

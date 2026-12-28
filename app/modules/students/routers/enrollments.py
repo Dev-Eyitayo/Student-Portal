@@ -53,7 +53,6 @@ def _audit_context(request: Request, current_user: User) -> AuditContext:
     )
 
 
-
 @router.get(
     "/students/{student_id}/enrollments",
     response_model=SuccessResponse[Page[EnrollmentResponse]],
@@ -204,5 +203,3 @@ async def mark_enrollment_attendance(
     return SuccessResponse[AttendanceRecordResponse](
         data=AttendanceRecordResponse.model_validate(record)
     )
-
-

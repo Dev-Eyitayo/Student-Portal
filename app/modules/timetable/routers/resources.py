@@ -48,7 +48,6 @@ def _audit(current_user: User, request: Request) -> AuditContext:
 # ---------------------------------------------------------------------------
 
 
-
 @router.get("/bell-schedules", response_model=SuccessResponse[list[BellScheduleResponse]])
 async def list_bell_schedules(
     academic_session_id: UUID | None = Query(None),
@@ -386,5 +385,3 @@ async def delete_teacher_availability(
 # ---------------------------------------------------------------------------
 # Schedules (Timetables), Async Generation, Manual Edits & Views
 # ---------------------------------------------------------------------------
-
-

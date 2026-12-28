@@ -36,6 +36,7 @@ from app.modules.students.schemas import (
 
 router = APIRouter()
 
+
 @router.get("/levels", response_model=SuccessResponse[Page[LevelResponse]])
 async def list_levels(
     page: int = Query(1, ge=1),
@@ -335,7 +336,6 @@ async def retire_arm(
     )
 
 
-
 @router.post(
     "/templates/apply",
     response_model=SuccessResponse[StructureTemplateApplyResponse],
@@ -355,7 +355,6 @@ async def apply_structure_template(
         build_audit_context(request, current_user),
     )
     return SuccessResponse[StructureTemplateApplyResponse](data=result)
-
 
 
 @router.get(
@@ -378,5 +377,3 @@ async def get_attendance_overview_summary(
     return SuccessResponse[AttendanceOverviewSummaryResponse](
         data=AttendanceOverviewSummaryResponse.model_validate(summary)
     )
-
-

@@ -29,6 +29,7 @@ ASSIGNABLE_TEACHER_ROLES = {"TEACHER", "ACADEMIC_OFFICER", "SCHOOL_ADMIN"}
 AUTO_REGISTER_TRADE_SUBJECT = "TRADE_ELECTIVE"
 AUTO_REGISTER_FREE_ELECTIVE = "FREE_ELECTIVE"
 
+
 async def _commit_or_conflict(
     db: AsyncSession,
     *,
@@ -200,7 +201,6 @@ async def _validate_teacher(db: AsyncSession, school_id: UUID, teacher_id: UUID)
 # --------------------------------------------------------------------------
 
 
-
 async def _ensure_canonical_subject_exists(db: AsyncSession, canonical_subject_id: UUID) -> None:
     exists = (
         await db.execute(
@@ -213,5 +213,3 @@ async def _ensure_canonical_subject_exists(db: AsyncSession, canonical_subject_i
     ).scalar_one_or_none()
     if not exists:
         raise ResourceNotFoundException("canonical subject", canonical_subject_id)
-
-

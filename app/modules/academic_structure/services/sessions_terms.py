@@ -40,6 +40,7 @@ from app.modules.students.models import StudentEnrollment
 
 CLASS_TEACHER_ROLES = {"TEACHER", "ACADEMIC_OFFICER", "SCHOOL_ADMIN"}
 
+
 async def list_sessions(
     db: AsyncSession,
     school_id: UUID,
@@ -498,5 +499,3 @@ async def retire_term(
     )
     await db.refresh(term)
     return term
-
-

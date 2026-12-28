@@ -39,6 +39,7 @@ from app.modules.subjects.models import SubjectOffering
 
 CLASS_TEACHER_ROLES = {"TEACHER", "ACADEMIC_OFFICER", "SCHOOL_ADMIN"}
 
+
 async def list_levels(
     db: AsyncSession,
     school_id: UUID,
@@ -419,5 +420,3 @@ async def retire_arm(
     )
     await db.refresh(arm)
     return arm
-
-

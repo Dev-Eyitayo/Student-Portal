@@ -90,7 +90,6 @@ def _client_ip(request: Request) -> str:
     return get_client_ip(request) or "0.0.0.0"
 
 
-
 @router.post(
     "/schools",
     response_model=SuccessResponse[SchoolResponse],
@@ -134,7 +133,6 @@ async def get_school_setup(
             detail="We couldn't find this school's setup details. Please check that you're signed in to the right school.",
         )
     return SuccessResponse[SchoolSetupResponse](data=await services.get_school_setup(db, school_id))
-
 
 
 @router.patch(
@@ -224,7 +222,6 @@ async def update_configuration(
     return SuccessResponse[SchoolConfigurationResponse](
         data=SchoolConfigurationResponse.model_validate(config)
     )
-
 
 
 @router.post(

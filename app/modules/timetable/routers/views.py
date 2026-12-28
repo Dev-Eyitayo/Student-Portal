@@ -41,7 +41,6 @@ def _audit(current_user: User, request: Request) -> AuditContext:
 # ---------------------------------------------------------------------------
 
 
-
 async def _ensure_timetable_visible(
     db: AsyncSession, school_id: UUID, current_user: User, timetable_id: UUID
 ) -> None:
@@ -68,9 +67,7 @@ async def get_class_group_timetable(
     school_id = require_school_id(current_user)
     await _ensure_timetable_visible(db, school_id, current_user, timetable_id)
     return SuccessResponse[TimetableGridResponse](
-        data=await services.get_class_group_timetable(
-            db, school_id, timetable_id, class_group_id
-        )
+        data=await services.get_class_group_timetable(db, school_id, timetable_id, class_group_id)
     )
 
 
@@ -86,9 +83,7 @@ async def get_my_teacher_timetable(
     school_id = require_school_id(current_user)
     await _ensure_timetable_visible(db, school_id, current_user, timetable_id)
     return SuccessResponse[TimetableGridResponse](
-        data=await services.get_teacher_timetable(
-            db, school_id, timetable_id, current_user.id
-        )
+        data=await services.get_teacher_timetable(db, school_id, timetable_id, current_user.id)
     )
 
 

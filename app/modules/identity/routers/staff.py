@@ -100,7 +100,6 @@ def _client_ip(request: Request) -> str:
     return get_client_ip(request) or "0.0.0.0"
 
 
-
 @router.post(
     "/staff/invite",
     response_model=SuccessResponse[StaffInviteResponse],
@@ -292,7 +291,6 @@ async def get_bulk_import_status(
     )
 
 
-
 @router.post(
     "/users/{user_id}/deactivate",
     response_model=SuccessResponse[DeactivateUserResponse],
@@ -470,5 +468,3 @@ async def update_school_user(
     return SuccessResponse[StaffListItemResponse](
         data=StaffListItemResponse.model_validate(updated)
     )
-
-

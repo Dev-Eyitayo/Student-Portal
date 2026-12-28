@@ -114,7 +114,6 @@ async def delete_timetable(
     await db.commit()
 
 
-
 async def validate_entry_move(
     db: AsyncSession,
     school_id: UUID,
@@ -476,5 +475,3 @@ async def clone_timetable(
     )
     await db.commit()
     return TimetableResponse.model_validate(clone)
-
-

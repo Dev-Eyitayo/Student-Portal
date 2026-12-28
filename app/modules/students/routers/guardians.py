@@ -49,7 +49,6 @@ def _audit_context(request: Request, current_user: User) -> AuditContext:
     )
 
 
-
 @router.get(
     "/enrollments/{enrollment_id}/attendance",
     response_model=SuccessResponse[Page[AttendanceRecordResponse]],
@@ -128,5 +127,3 @@ async def update_enrollment_attendance_summary(
 # --------------------------------------------------------------------------
 # Student Medical Profile (Optional)
 # --------------------------------------------------------------------------
-
-

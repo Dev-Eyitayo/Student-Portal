@@ -16,9 +16,11 @@ from app.core.exceptions import (
     ResourceNotFoundException,
     ValidationException,
 )
+from app.core.permissions import PermissionScope, build_scope_filter
 from app.core.storage import storage_service
 from app.modules.academic_structure.models import (
     AcademicTerm,
+    ClassGroup,
 )
 from app.modules.audit.services import AuditContext, record_audit_log
 from app.modules.common.schemas import PageMeta
@@ -47,7 +49,7 @@ from app.modules.finances.services.helpers import (
 )
 from app.modules.finances.services.invoicing import _build_invoice_response
 from app.modules.identity.models import School, User
-from app.modules.students.models import Student
+from app.modules.students.models import Student, StudentEnrollment
 
 
 async def _allocate_payment_fifo(
@@ -358,6 +360,7 @@ def _build_payments_stmt(
     search: str | None = None,
     date_from: date | None = None,
     date_to: date | None = None,
+    scope: PermissionScope | None = None,
 ):
     stmt = (
         select(FeePayment, Student, User)
@@ -376,8 +379,7 @@ def _build_payments_stmt(
         stmt = stmt.where(FeePayment.paid_at >= datetime.combine(date_from, time.min, tzinfo=UTC))
     if date_to is not None:
         stmt = stmt.where(
-            FeePayment.paid_at
-            < datetime.combine(date_to + timedelta(days=1), time.min, tzinfo=UTC)
+            FeePayment.paid_at < datetime.combine(date_to + timedelta(days=1), time.min, tzinfo=UTC)
         )
     if search and search.strip():
         q = f"%{search.strip()}%"
@@ -389,6 +391,22 @@ def _build_payments_stmt(
             | (FeePayment.bank_reference.ilike(q))
             | (FeePayment.gateway_reference.ilike(q))
         )
+    if scope is not None and not scope.unscoped:
+        scoped_students = (
+            select(StudentEnrollment.student_id)
+            .join(ClassGroup, StudentEnrollment.class_group_id == ClassGroup.id)
+            .where(
+                StudentEnrollment.school_id == school_id,
+                StudentEnrollment.deleted_at.is_(None),
+                build_scope_filter(
+                    scope,
+                    department_column=ClassGroup.department_id,
+                    academic_level_column=ClassGroup.academic_level_id,
+                    class_group_column=ClassGroup.id,
+                ),
+            )
+        )
+        stmt = stmt.where(FeePayment.student_id.in_(scoped_students))
     return stmt
 
 
@@ -456,6 +474,7 @@ async def list_payments_paginated(
     search: str | None = None,
     date_from: date | None = None,
     date_to: date | None = None,
+    scope: PermissionScope | None = None,
     page: int = 1,
     page_size: int = 25,
 ) -> tuple[list[dict[str, Any]], PageMeta]:
@@ -467,8 +486,13 @@ async def list_payments_paginated(
         search=search,
         date_from=date_from,
         date_to=date_to,
+        scope=scope,
     )
-    total = int((await db.execute(select(func.count()).select_from(stmt.order_by(None).subquery()))).scalar_one())
+    total = int(
+        (
+            await db.execute(select(func.count()).select_from(stmt.order_by(None).subquery()))
+        ).scalar_one()
+    )
     paged_stmt = stmt.offset((page - 1) * page_size).limit(page_size)
     rows = (await db.execute(paged_stmt)).all()
     return _serialize_payment_rows(list(rows)), PageMeta.build(
@@ -663,5 +687,3 @@ async def get_student_finance_ledger(
         payments=payments,
         ledger_entries=list(entries),
     )
-
-

@@ -94,7 +94,6 @@ def _client_ip(request: Request) -> str:
     return get_client_ip(request) or "0.0.0.0"
 
 
-
 @router.post("/login", response_model=SuccessResponse[TokenResponse])
 async def login(
     req: LoginRequest,
@@ -397,6 +396,7 @@ async def reset_password(
 
 async def _build_me_response(db: AsyncSession, current_user: User) -> MeResponse:
     permissions = await services.get_user_effective_permissions(db, current_user)
+    permission_scopes = await services.get_user_permission_scopes(db, current_user)
     school_name = current_user.school.name if current_user.school else None
     school_type = (
         current_user.school.school_type.value
@@ -436,6 +436,7 @@ async def _build_me_response(db: AsyncSession, current_user: User) -> MeResponse
         privacy_version=current_user.privacy_version,
         staff_profile=current_user.staff_profile,
         permissions=permissions,
+        permission_scopes=permission_scopes,
         assigned_class_groups=assigned_class_groups,
     )
 
@@ -484,5 +485,3 @@ async def change_current_user_password(
     return SuccessResponse[MessageResponse](
         data=MessageResponse(message="Your password has been updated.")
     )
-
-

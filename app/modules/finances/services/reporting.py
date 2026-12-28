@@ -12,6 +12,7 @@ from sqlalchemy import case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from app.core.permissions import PermissionScope, build_scope_filter
 from app.modules.academic_structure.models import ClassGroup
 from app.modules.finances.gateways import (
     quantize_money,
@@ -46,6 +47,7 @@ async def get_finance_summary(
     department_id: UUID | None = None,
     status_filter: str | None = None,
     search: str | None = None,
+    scope: PermissionScope | None = None,
 ) -> FinanceSummaryResponse:
     settings_row = await _get_or_create_finance_settings(db, school_id)
     now_d = _now_utc().date()
@@ -101,6 +103,15 @@ async def get_finance_summary(
             | (Student.admission_number.ilike(q))
             | (StudentFeeInvoice.invoice_number.ilike(q))
         )
+    if scope is not None and not scope.unscoped:
+        inv_stmt = inv_stmt.where(
+            build_scope_filter(
+                scope,
+                department_column=ClassGroup.department_id,
+                academic_level_column=ClassGroup.academic_level_id,
+                class_group_column=ClassGroup.id,
+            )
+        )
 
     filtered_inv_ids = inv_stmt.subquery()
 
@@ -140,6 +151,7 @@ async def get_finance_summary(
             department_id is not None,
             bool(status_filter and status_filter != "ALL"),
             bool(search and search.strip()),
+            scope is not None and not scope.unscoped,
         ]
     )
 
@@ -150,7 +162,10 @@ async def get_finance_summary(
                     func.coalesce(
                         func.sum(
                             case(
-                                (FeePayment.channel == "ONLINE", PaymentAllocation.allocated_amount),
+                                (
+                                    FeePayment.channel == "ONLINE",
+                                    PaymentAllocation.allocated_amount,
+                                ),
                                 else_=Decimal("0.00"),
                             )
                         ),
@@ -159,7 +174,10 @@ async def get_finance_summary(
                     func.coalesce(
                         func.sum(
                             case(
-                                (FeePayment.channel != "ONLINE", PaymentAllocation.allocated_amount),
+                                (
+                                    FeePayment.channel != "ONLINE",
+                                    PaymentAllocation.allocated_amount,
+                                ),
                                 else_=Decimal("0.00"),
                             )
                         ),
@@ -183,7 +201,10 @@ async def get_finance_summary(
                     func.coalesce(
                         func.sum(
                             case(
-                                (FeePayment.channel == "ONLINE", FeePayment.tuition_allocated_amount),
+                                (
+                                    FeePayment.channel == "ONLINE",
+                                    FeePayment.tuition_allocated_amount,
+                                ),
                                 else_=Decimal("0.00"),
                             )
                         ),
@@ -192,7 +213,10 @@ async def get_finance_summary(
                     func.coalesce(
                         func.sum(
                             case(
-                                (FeePayment.channel != "ONLINE", FeePayment.tuition_allocated_amount),
+                                (
+                                    FeePayment.channel != "ONLINE",
+                                    FeePayment.tuition_allocated_amount,
+                                ),
                                 else_=Decimal("0.00"),
                             )
                         ),
@@ -300,7 +324,6 @@ async def export_payments_csv(db: AsyncSession, school_id: UUID) -> bytes:
 # ---------------------------------------------------------------------------
 # Online Checkout, Settlement & Public Parent /pay Flow
 # ---------------------------------------------------------------------------
-
 
 
 async def apply_overdue_penalties_for_school(

@@ -208,5 +208,3 @@ async def calculate_term(
         students_calculated=len(calculation.students),
         subject_results_upserted=subject_results_upserted,
     )
-
-

@@ -71,7 +71,6 @@ def _audit_context(request: Request, current_user: User) -> AuditContext:
     )
 
 
-
 @router.get(
     "/students/summary",
     response_model=SuccessResponse[StudentDirectorySummaryResponse],
@@ -411,7 +410,6 @@ async def update_student_status(
         _audit_context(request, current_user),
     )
     return SuccessResponse[StudentResponse](data=StudentResponse.model_validate(student))
-
 
 
 @router.get(

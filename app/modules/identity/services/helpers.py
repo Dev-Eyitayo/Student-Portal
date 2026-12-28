@@ -35,6 +35,7 @@ from app.modules.identity.schemas import (
 
 logger = logging.getLogger(__name__)
 
+
 async def _commit_or_conflict(
     db: AsyncSession,
     *,
@@ -238,7 +239,6 @@ def _build_staff_invitation(user: User, school_id: UUID) -> StaffInviteResponse:
     )
 
 
-
 async def _get_actor_user(db: AsyncSession, actor_id: UUID) -> User | None:
     return await db.get(User, actor_id)
 
@@ -268,7 +268,6 @@ def _assert_can_assign_role(actor: User | None, role_code: str) -> None:
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Only a School Administrator can assign the School Administrator role.",
         )
-
 
 
 async def _get_role_permission_codes(
@@ -304,11 +303,8 @@ async def _get_role_permission_codes(
     return sorted(list(role_perms)), False
 
 
-
 def _model_to_dict(obj: Any, *, exclude: set[str] | None = None) -> dict[str, Any]:
     skip = exclude or set()
     return {
         col.name: getattr(obj, col.name) for col in obj.__table__.columns if col.name not in skip
     }
-
-

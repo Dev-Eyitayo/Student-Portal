@@ -933,5 +933,3 @@ async def bulk_update_report_card_holds(
         is_withheld=req.is_withheld,
         message=f"{count} report card(s) {action_label}.",
     )
-
-

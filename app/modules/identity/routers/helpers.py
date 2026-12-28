@@ -63,5 +63,3 @@ async def _parse_json_or_multipart[TModel: BaseModel](
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail=exc.errors(),
         ) from exc
-
-
