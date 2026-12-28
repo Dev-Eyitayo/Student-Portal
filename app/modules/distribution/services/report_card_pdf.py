@@ -469,7 +469,7 @@ def build_report_card_pdf(
     vx = left_x + qr_size + 18
     c.setFillColor(EMERALD)
     c.setFont("Helvetica-Bold", 8.5)
-    c.drawString(vx, y - 16, "Authenticity verified")
+    c.drawString(vx, y - 16, "Authenticity verification")
     c.setFillColor(SLATE_600)
     c.setFont("Helvetica", 7.8)
     c.drawString(vx, y - 28, "Scan this QR code to verify this official school record.")
