@@ -32,13 +32,15 @@ jobs:
         run: uv python install 3.12
 
       - name: Install dependencies
-        run: uv pip install --system -e ".[dev]"
+        run: |
+          uv venv --python 3.12
+          uv pip install -e ".[dev]"
 
       - name: Run Ruff lint
-        run: ruff check app tests alembic
+        run: .venv/bin/ruff check app tests alembic
 
       - name: Check Ruff formatting
-        run: ruff format --check app tests alembic
+        run: .venv/bin/ruff format --check app tests alembic
 
   test:
     name: Test
@@ -109,10 +111,12 @@ jobs:
           sudo apt-get install -y --no-install-recommends postgresql-client
 
       - name: Install dependencies
-        run: uv pip install --system -e ".[dev]"
+        run: |
+          uv venv --python 3.12
+          uv pip install -e ".[dev]"
 
       - name: Apply database migrations
-        run: alembic upgrade head
+        run: .venv/bin/alembic upgrade head
 
       - name: Provision least-privilege runtime role
         run: |
@@ -123,4 +127,4 @@ jobs:
             -f scripts/provision_runtime_role.sql
 
       - name: Run tests
-        run: pytest --cov=app --cov-report=term-missing
+        run: .venv/bin/pytest --cov=app --cov-report=term-missing
