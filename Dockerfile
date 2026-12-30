@@ -1,3 +1,4 @@
+# syntax=docker/dockerfile:1.7
 FROM python:3.12-slim AS builder
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
@@ -13,9 +14,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 COPY requirements.txt .
-RUN uv venv /opt/venv \
+RUN --mount=type=cache,target=/root/.cache/uv \
+    uv venv /opt/venv \
     && grep -vE '^(pytest|pytest-asyncio|hypothesis)' requirements.txt > requirements.prod.txt \
-    && uv pip install --python /opt/venv/bin/python --no-cache -r requirements.prod.txt
+    && uv pip install --python /opt/venv/bin/python -r requirements.prod.txt
 
 
 FROM python:3.12-slim AS runtime
@@ -30,7 +32,9 @@ WORKDIR /app
 RUN apt-get update && apt-get install -y --no-install-recommends \
     libpq5 \
     curl \
-    && rm -rf /var/lib/apt/lists/*
+    && rm -rf /var/lib/apt/lists/* \
+    && groupadd --system appuser \
+    && useradd --system --gid appuser --home-dir /app --shell /sbin/nologin appuser
 
 COPY --from=builder /opt/venv /opt/venv
 COPY alembic.ini .
@@ -38,11 +42,14 @@ COPY alembic ./alembic
 COPY app ./app
 COPY scripts ./scripts
 
-RUN mkdir -p /app/config/keys /app/var/storage
+RUN mkdir -p /app/config/keys /app/var/storage /app/var/logs \
+    && chown -R appuser:appuser /app
+
+USER appuser
 
 EXPOSE 8000
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
-    CMD curl -fsS http://127.0.0.1:8000/health || exit 1
+    CMD curl -fsS http://127.0.0.1:8000/api/v1/health || exit 1
 
-CMD ["sh", "-c", "exec uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers ${UVICORN_WORKERS:-1} --proxy-headers --forwarded-allow-ips='*'"]
+CMD ["sh", "-c", "exec uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers ${UVICORN_WORKERS:-1}"]

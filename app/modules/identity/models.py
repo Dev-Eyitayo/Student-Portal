@@ -16,7 +16,7 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
-from app.modules.common.models import Base, TimestampMixin, generate_uuid7
+from app.modules.common.models import Base, TenantMixin, TimestampMixin, generate_uuid7
 
 
 class School(Base, TimestampMixin):
@@ -284,3 +284,32 @@ class UserPermissionGrant(Base, TimestampMixin):
         "User", foreign_keys=[user_id], back_populates="permission_grants"
     )
     permission: Mapped["Permission"] = relationship("Permission")
+
+
+class SchoolDomain(Base, TenantMixin, TimestampMixin):
+    __tablename__ = "school_domains"
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=generate_uuid7)
+    domain: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
+    is_primary: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    verification_token: Mapped[str] = mapped_column(String(64), nullable=False)
+    verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_error: Mapped[str | None] = mapped_column(String(255), nullable=True)
+
+    __table_args__ = (
+        Index(
+            "uq_school_domains_active_domain",
+            "domain",
+            unique=True,
+            postgresql_where=text("deleted_at IS NULL"),
+        ),
+        Index(
+            "uq_school_domains_primary_per_school",
+            "school_id",
+            unique=True,
+            postgresql_where=text("deleted_at IS NULL AND is_primary IS TRUE"),
+        ),
+    )
+
+    school: Mapped["School"] = relationship("School")

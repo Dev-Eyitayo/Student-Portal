@@ -140,6 +140,31 @@ SYSTEM_PERMISSIONS = [
         "category": "ADMIN",
         "description": "Publish and archive term timetables for teachers and classes.",
     },
+    # Finance
+    {
+        "code": "finances:read",
+        "name": "View Finances & Ledgers",
+        "category": "FINANCE",
+        "description": "View fee schedules, student invoices, transaction history, and debtor reports.",
+    },
+    {
+        "code": "finances:manage",
+        "name": "Manage Fee Structures & Rules",
+        "category": "FINANCE",
+        "description": "Configure fee items, term fee schedules, deadline/penalty rules, discounts, and settlement accounts.",
+    },
+    {
+        "code": "finances:collect",
+        "name": "Collect & Record Payments",
+        "category": "FINANCE",
+        "description": "Generate term invoices, record manual tuition payments, and issue receipts.",
+    },
+    {
+        "code": "finances:void",
+        "name": "Void Payments & Waive Penalties",
+        "category": "FINANCE",
+        "description": "Void erroneous payments, waive late-fee penalties, and reverse financial entries.",
+    },
 ]
 
 DEFAULT_ROLE_PERMISSIONS: dict[str, list[str]] = {
@@ -147,6 +172,12 @@ DEFAULT_ROLE_PERMISSIONS: dict[str, list[str]] = {
         "scores:enter",
         "scores:modify",
         "scores:submit",
+    ],
+    "BURSAR": [
+        "finances:read",
+        "finances:manage",
+        "finances:collect",
+        "finances:void",
     ],
     "ACADEMIC_OFFICER": [
         "scores:enter",

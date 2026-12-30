@@ -14,7 +14,7 @@ from app.modules.common.validators import validate_optional_nigerian_phone
 
 MAX_STAFF_IMPORT_BYTES = 5 * 1024 * 1024
 MAX_STAFF_IMPORT_ROWS = 2000
-ALLOWED_STAFF_ROLES = {"TEACHER", "ACADEMIC_OFFICER", "SCHOOL_ADMIN"}
+ALLOWED_STAFF_ROLES = {"TEACHER", "ACADEMIC_OFFICER", "BURSAR", "SCHOOL_ADMIN"}
 REQUIRED_COLUMNS = ("email", "first_name", "last_name", "staff_id_number")
 
 HEADER_ALIASES = {

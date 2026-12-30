@@ -17,6 +17,8 @@ ALLOWED_DOMAINS = {
     "audit",
     "health",
     "timetable",
+    "finances",
+    "webhooks",
 }
 
 

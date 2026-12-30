@@ -1,0 +1,24 @@
+{
+	email {$ACME_EMAIL:ops@olive.local}
+}
+
+# Backend API reverse proxy (frontend is deployed separately on Vercel/Cloudflare).
+# Set API_DOMAIN in .env.prod (e.g. api.olive.edu.ng) for automatic HTTPS.
+{$API_DOMAIN:api.localhost} {
+	encode zstd gzip
+
+	handle /docs* {
+		respond 404
+	}
+	handle /redoc* {
+		respond 404
+	}
+	handle /openapi.json {
+		respond 404
+	}
+
+	reverse_proxy api:8000 {
+		header_up X-Forwarded-Host {host}
+		header_up X-Forwarded-Proto {scheme}
+	}
+}

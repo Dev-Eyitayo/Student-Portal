@@ -1,3 +1,4 @@
+import re
 from datetime import datetime
 from decimal import Decimal
 from enum import StrEnum
@@ -15,12 +16,14 @@ class UserRole(StrEnum):
     SUPER_ADMIN = "SUPER_ADMIN"
     SCHOOL_ADMIN = "SCHOOL_ADMIN"
     ACADEMIC_OFFICER = "ACADEMIC_OFFICER"
+    BURSAR = "BURSAR"
     TEACHER = "TEACHER"
 
 
 class StaffRole(StrEnum):
     SCHOOL_ADMIN = "SCHOOL_ADMIN"
     ACADEMIC_OFFICER = "ACADEMIC_OFFICER"
+    BURSAR = "BURSAR"
     TEACHER = "TEACHER"
 
 
@@ -58,6 +61,7 @@ class LoginRequest(BaseModel):
     accept_terms: bool = False
     terms_version: str | None = Field(default=None, max_length=32)
     privacy_version: str | None = Field(default=None, max_length=32)
+    school_slug: str | None = Field(default=None, max_length=63)
 
 
 class MfaSetupResponse(BaseModel):
@@ -83,6 +87,7 @@ class MfaChallengeRequest(BaseModel):
     mfa_token: str = Field(..., min_length=1)
     code: str = Field(..., min_length=6, max_length=16)
     remember_me: bool = False
+    school_slug: str | None = Field(default=None, max_length=63)
 
 
 class SchoolArchiveExportResponse(BaseModel):
@@ -144,6 +149,14 @@ class AssignedClassGroupSummary(BaseModel):
     class_arm_id: UUID
 
 
+class PermissionScopeItem(BaseModel):
+    permission_code: str
+    scope_type: str
+    department_id: UUID | None = None
+    academic_level_id: UUID | None = None
+    class_group_id: UUID | None = None
+
+
 class MeResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -165,6 +178,7 @@ class MeResponse(BaseModel):
     privacy_version: str | None = None
     staff_profile: StaffProfileResponse | None = None
     permissions: list[str] = Field(default_factory=list)
+    permission_scopes: list[PermissionScopeItem] = Field(default_factory=list)
     assigned_class_groups: list[AssignedClassGroupSummary] = Field(default_factory=list)
 
 
@@ -250,10 +264,74 @@ class DeactivateUserResponse(BaseModel):
     message: str
 
 
+RESERVED_SCHOOL_SLUGS = frozenset(
+    {
+        "api",
+        "www",
+        "admin",
+        "app",
+        "pay",
+        "login",
+        "results",
+        "s",
+        "static",
+        "assets",
+        "cdn",
+        "mail",
+        "auth",
+        "support",
+        "docs",
+        "status",
+        "olive",
+        "olivet",
+        "cname",
+        "schools",
+    }
+)
+_SCHOOL_SLUG_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{1,61}[a-z0-9])?$")
+
+
+def normalize_and_validate_school_slug(value: str) -> str:
+    slug = value.strip().lower()
+    if not _SCHOOL_SLUG_RE.match(slug):
+        raise ValueError(
+            "School URL slug must be 3 to 63 characters using only lowercase letters, numbers, and hyphens."
+        )
+    if slug in RESERVED_SCHOOL_SLUGS or slug.startswith("api-") or slug.endswith("-api"):
+        raise ValueError("This school URL slug is reserved. Please choose another one.")
+    return slug
+
+
+_SCHOOL_CODE_RE = re.compile(r"^[A-Z0-9](?:[A-Z0-9-]{0,30}[A-Z0-9])?$")
+
+
+def normalize_and_validate_official_code(value: str) -> str:
+    code = value.strip().upper()
+    if not _SCHOOL_CODE_RE.match(code):
+        raise ValueError(
+            "School code must be 2 to 32 characters using only letters, numbers, and hyphens (for example OBHS-OYO)."
+        )
+    lowered = code.lower()
+    if lowered in RESERVED_SCHOOL_SLUGS or lowered.startswith("api-") or lowered.endswith("-api"):
+        raise ValueError("This school code is reserved. Please choose another one.")
+    return code
+
+
 class SchoolCreateRequest(BaseModel):
     name: str = Field(..., min_length=2, max_length=255)
-    slug: str = Field(..., min_length=2, max_length=63)
+    slug: str = Field(..., min_length=3, max_length=63)
     official_code: str = Field(..., min_length=2, max_length=32)
+
+    @field_validator("slug")
+    @classmethod
+    def _validate_slug(cls, v: str) -> str:
+        return normalize_and_validate_school_slug(v)
+
+    @field_validator("official_code")
+    @classmethod
+    def _validate_official_code(cls, v: str) -> str:
+        return normalize_and_validate_official_code(v)
+
     state: str = Field(..., min_length=2, max_length=64)
     city: str = Field(..., min_length=2, max_length=64)
     lga: str | None = Field(None, max_length=64)
@@ -467,8 +545,15 @@ class SchoolConfigurationResponse(BaseModel):
 
 class SchoolProfileUpdateRequest(BaseModel):
     name: str | None = Field(None, min_length=2, max_length=255)
-    slug: str | None = Field(None, min_length=2, max_length=63)
     official_code: str | None = Field(None, min_length=2, max_length=32)
+
+    @field_validator("official_code")
+    @classmethod
+    def _validate_official_code(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+        return normalize_and_validate_official_code(v)
+
     state: str | None = Field(None, min_length=2, max_length=64)
     city: str | None = Field(None, min_length=2, max_length=64)
     lga: str | None = Field(None, max_length=64)
@@ -495,10 +580,41 @@ class SchoolBrandingResponse(BaseModel):
     principal_signature_url: str | None = None
 
 
+class SchoolPublicResolveResponse(BaseModel):
+    slug: str
+    name: str
+    logo_url: str | None = None
+    is_dedicated_domain: bool = False
+
+
+class SchoolDomainCreateRequest(BaseModel):
+    domain: str = Field(..., min_length=3, max_length=255)
+
+
+class SchoolDomainResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    school_id: UUID
+    domain: str
+    is_primary: bool
+    verification_token: str
+    verified_at: datetime | None = None
+    last_checked_at: datetime | None = None
+    last_error: str | None = None
+    cname_target: str | None = None
+    txt_record_name: str | None = None
+    created_at: datetime
+
+
 class CustomDomainStatusResponse(BaseModel):
     enabled: bool = False
     status: str = "PLANNED_POST_PILOT"
-    message: str = "Custom domains will be available after the pilot programme."
+    message: str = "Custom domains will be available once a platform root domain is configured."
+    platform_root_domain: str | None = None
+    cname_target: str | None = None
+    primary_domain: str | None = None
+    domains: list[SchoolDomainResponse] = Field(default_factory=list)
 
 
 class SchoolSetupResponse(BaseModel):

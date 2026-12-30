@@ -4,7 +4,7 @@ import time
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 
@@ -26,7 +26,7 @@ from app.core.logging import (
 )
 from app.core.redis import close_redis, init_redis
 from app.core.rls import verify_rls_enforcement
-from app.core.security import get_client_ip, get_jwks
+from app.core.security import get_client_ip, get_jwks, get_request_host
 from app.modules.academic_structure.router import class_groups_router, dashboard_router
 from app.modules.academic_structure.router import router as structure_router
 from app.modules.assessments.router import router as assessments_router
@@ -38,6 +38,7 @@ from app.modules.distribution.router import (
     results_router,
     webhooks_router,
 )
+from app.modules.finances.router import router as finances_router
 from app.modules.identity.router import router as identity_router
 from app.modules.identity.seed import seed_system_permissions
 from app.modules.publication.router import router as publication_router
@@ -166,6 +167,7 @@ def create_app() -> FastAPI:
     app.include_router(webhooks_router, prefix="/api/v1")
     app.include_router(audit_router, prefix="/api/v1")
     app.include_router(timetable_router, prefix="/api/v1")
+    app.include_router(finances_router, prefix="/api/v1")
 
     # Healthcheck
     @app.get("/api/v1/health", tags=["System"])
@@ -182,6 +184,28 @@ def create_app() -> FastAPI:
     @app.get("/.well-known/jwks.json", include_in_schema=False)
     async def jwks_endpoint():
         return get_jwks()
+
+    @app.get("/.well-known/olive-domain-check", include_in_schema=False)
+    async def domain_check_endpoint(request: Request):
+        host = get_request_host(request)
+        if not host:
+            return Response(status_code=404)
+        from sqlalchemy import select
+
+        from app.modules.identity.models import SchoolDomain
+
+        async with async_session_factory() as session:
+            token = (
+                await session.execute(
+                    select(SchoolDomain.verification_token).where(
+                        SchoolDomain.domain == host,
+                        SchoolDomain.deleted_at.is_(None),
+                    )
+                )
+            ).scalar_one_or_none()
+        if not token:
+            return Response(status_code=404)
+        return Response(content=token, media_type="text/plain")
 
     @app.get("/", tags=["System"])
     async def root():

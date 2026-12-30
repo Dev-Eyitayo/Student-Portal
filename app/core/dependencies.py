@@ -13,7 +13,7 @@ from app.core.database import (
     reset_tenant_scope,
     set_tenant_scope,
 )
-from app.core.security import decode_access_token, get_client_ip, is_token_revoked
+from app.core.security import decode_access_token, get_client_ip, get_request_host, is_token_revoked
 from app.modules.audit.services import AuditContext
 from app.modules.identity.models import User
 
@@ -30,6 +30,7 @@ async def _get_request_db() -> AsyncGenerator[AsyncSession, None]:
 
 
 async def get_current_authenticated_user(
+    request: Request,
     token: str = Depends(oauth2_scheme),
     session: AsyncSession = Depends(_get_request_db),
 ) -> User:
@@ -83,6 +84,17 @@ async def get_current_authenticated_user(
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="You have been signed out because your account details or password were updated. Please sign in again.",
+            )
+
+    # 3. Host-bound Tenant Isolation Check (prevents cross-school token replay on dedicated domains)
+    from app.modules.identity.services.domains import resolve_host_school_id
+
+    host_school_id, _ = await resolve_host_school_id(session, get_request_host(request))
+    if host_school_id is not None:
+        if user.role == "SUPER_ADMIN" or user.school_id != host_school_id:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="This session belongs to a different school. Please sign in through your own school's portal.",
             )
 
     return user

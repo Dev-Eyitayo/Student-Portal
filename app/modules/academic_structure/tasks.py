@@ -54,6 +54,8 @@ async def _run_promotion(
         async with async_session_factory() as db:
             try:
                 current_user = await db.get(User, actor_user_id)
+                if current_user is None or not current_user.is_active:
+                    raise ValueError("Promotion actor user is missing or inactive.")
                 req = ClassGroupPromoteRequest.model_validate(request_payload)
                 audit = AuditContext(school_id=school_id, actor_id=actor_user_id, actor_ip=actor_ip)
                 result = await services.promote_class_group(

@@ -73,14 +73,16 @@ services:
     command:
       - "sh"
       - "-c"
-      - "exec uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers ${UVICORN_WORKERS:-1} --proxy-headers --forwarded-allow-ips='*'"
+      - "exec uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers ${UVICORN_WORKERS:-1}"
+    environment:
+      TRUSTED_PROXY_IPS: ${TRUSTED_PROXY_IPS:-["127.0.0.1","::1","172.16.0.0/12","10.0.0.0/8"]}
     ports:
       - "127.0.0.1:8000:8000"
     volumes:
       - ./config/keys:/app/config/keys:ro
       - ./var/storage:/app/var/storage
       - ./var/logs:/app/var/logs
-    mem_limit: 320m
+    mem_limit: 512m
     logging: *default-logging
     depends_on:
       migrate:
@@ -88,11 +90,32 @@ services:
       redis:
         condition: service_healthy
     healthcheck:
-      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8000/health"]
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8000/api/v1/health"]
       interval: 15s
       timeout: 5s
       retries: 5
       start_period: 20s
+
+  caddy:
+    image: caddy:2-alpine
+    container_name: olivet_caddy
+    restart: always
+    env_file: *prod-env
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      ACME_EMAIL: ${ACME_EMAIL:-ops@olive.local}
+      API_DOMAIN: ${API_DOMAIN:-api.localhost}
+    volumes:
+      - ./docker/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    mem_limit: 128m
+    logging: *default-logging
+    depends_on:
+      api:
+        condition: service_healthy
 
   worker:
     image: ${BACKEND_IMAGE:-ghcr.io/dev-eyitayo/olivet-backend:latest}
@@ -107,7 +130,7 @@ services:
       - ./config/keys:/app/config/keys:ro
       - ./var/storage:/app/var/storage
       - ./var/logs:/app/var/logs
-    mem_limit: 320m
+    mem_limit: 512m
     logging: *default-logging
     depends_on:
       migrate:
@@ -118,3 +141,5 @@ services:
 volumes:
   postgres_data:
   redis_data:
+  caddy_data:
+  caddy_config:
