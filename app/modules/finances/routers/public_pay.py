@@ -13,7 +13,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.core.database import get_raw_db, reset_tenant_scope, set_tenant_scope
-from app.core.exceptions import ValidationException
+from app.core.exceptions import ResourceNotFoundException, ValidationException
+from app.core.rate_limit import (
+    enforce_ip_and_subnet_limits,
+    increment_window_counter,
+    send_discord_security_alert,
+)
+from app.core.redis import get_redis
 from app.core.security import get_client_ip, get_request_host, normalize_host
 from app.modules.common.schemas import MessageResponse, SuccessResponse
 from app.modules.finances import services
@@ -37,27 +43,81 @@ PAY_SESSION_MAX_AGE = 30 * 60
 PAY_SESSION_SECURE = settings.ENVIRONMENT not in ("development", "testing", "test")
 
 
-async def _enforce_pay_lookup_rate_limit(client_ip: str, *, is_scoped: bool) -> None:
+async def _enforce_pay_lookup_rate_limit(client_ip: str | None, *, is_scoped: bool) -> None:
     try:
-        import redis.asyncio as aioredis
+        redis = get_redis()
+    except Exception:
+        return
 
-        limit = 15 if is_scoped else 5
-        scope_bucket = "scoped" if is_scoped else "unscoped"
-        r = aioredis.from_url(settings.REDIS_URL, decode_responses=True)
-        try:
-            key = f"pay_lookup_rl:{scope_bucket}:{client_ip}"
-            count = await r.incr(key)
-            if count == 1:
-                await r.expire(key, 60)
-            if count > limit:
-                raise HTTPException(
-                    status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                    detail="Too many bill lookup attempts. Please wait a minute and try again.",
-                )
-        finally:
-            await r.aclose()
+    scope_bucket = "scoped" if is_scoped else "unscoped"
+    await enforce_ip_and_subnet_limits(
+        redis,
+        prefix=f"pay_lookup:{scope_bucket}",
+        client_ip=client_ip,
+        ip_limit=15 if is_scoped else 5,
+        subnet_limit=45 if is_scoped else 15,
+        window_seconds=60,
+        detail_ip="Too many bill lookup attempts. Please wait a minute and try again.",
+        detail_subnet="Too many bill lookup attempts from this shared network. Please wait a minute and try again.",
+        is_testing_env=settings.ENVIRONMENT in {"testing", "test"},
+    )
+
+
+def _pay_lookup_target_key(req: PublicBillLookupRequest, host_school_id: UUID | None) -> str | None:
+    adm = (req.admission_number or "").strip().lower()
+    if not adm:
+        return None
+    scope = str(host_school_id) if host_school_id else "global"
+    digest = hashlib.sha256(f"{scope}:{adm}".encode()).hexdigest()
+    return f"rl:pay_lookup:fail_target:{digest}"
+
+
+async def _check_pay_lookup_target_lockout(target_key: str | None) -> None:
+    if not target_key:
+        return
+    try:
+        count = await get_redis().get(target_key)
+        if count is not None and int(count) >= 5:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail=(
+                    "Too many incorrect lookup attempts for this admission number. "
+                    "Please wait 15 minutes or confirm the date of birth with your school."
+                ),
+            )
     except HTTPException:
         raise
+    except Exception:
+        pass
+
+
+async def _record_pay_lookup_failure(target_key: str | None, client_ip: str | None) -> None:
+    try:
+        redis = get_redis()
+        if target_key:
+            await increment_window_counter(redis, target_key, 900)
+        global_fails = await increment_window_counter(redis, "rl:global:pay_lookup_fail:300", 300)
+        if global_fails > settings.GLOBAL_PAY_LOOKUP_FAIL_LIMIT_PER_5M:
+            await send_discord_security_alert(
+                "global:pay_lookup_fail_spike",
+                title="Public Fee/Portal Lookup Failure Spike",
+                description="Failed student lookup attempts across the platform exceeded the 5-minute threshold.",
+                fields={
+                    "5m Failures": str(global_fails),
+                    "Latest IP": client_ip or "unknown",
+                },
+                severity="critical",
+                redis=redis,
+            )
+    except Exception:
+        pass
+
+
+async def _clear_pay_lookup_failures(target_key: str | None) -> None:
+    if not target_key:
+        return
+    try:
+        await get_redis().delete(target_key)
     except Exception:
         pass
 
@@ -127,14 +187,19 @@ async def public_bill_lookup(
     )
     request_host = get_request_host(request)
     host_school_id, _ = await resolve_host_school_id(db, request_host)
-    is_scoped = bool(
-        effective_req.token
-        or (effective_req.school_code and effective_req.school_code.strip())
-        or (effective_req.school_slug and effective_req.school_slug.strip())
-        or host_school_id is not None
-    )
-    await _enforce_pay_lookup_rate_limit(get_client_ip(request) or "0.0.0.0", is_scoped=is_scoped)
-    data = await services.public_lookup_student_bill(db, effective_req, request_host=request_host)
+    is_scoped = bool(effective_req.token or host_school_id is not None)
+    client_ip = get_client_ip(request)
+    target_key = _pay_lookup_target_key(effective_req, host_school_id)
+    await _enforce_pay_lookup_rate_limit(client_ip, is_scoped=is_scoped)
+    await _check_pay_lookup_target_lockout(target_key)
+    try:
+        data = await services.public_lookup_student_bill(
+            db, effective_req, request_host=request_host
+        )
+    except ResourceNotFoundException:
+        await _record_pay_lookup_failure(target_key, client_ip)
+        raise
+    await _clear_pay_lookup_failures(target_key)
     if data.checkout_token:
         response.set_cookie(
             key=PAY_SESSION_COOKIE_NAME,
