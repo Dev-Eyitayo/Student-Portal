@@ -188,9 +188,10 @@ async def enforce_global_circuit_breaker(
     detail_message: str,
     client_ip: str | None = None,
     severity: Literal["warning", "critical"] = "critical",
+    is_testing_env: bool = False,
 ) -> None:
     """Trips a feature-wide rate limit and alerts Discord when distributed abuse spikes."""
-    if limit <= 0:
+    if is_testing_env or limit <= 0:
         return
     try:
         count = await increment_window_counter(

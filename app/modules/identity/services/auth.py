@@ -150,6 +150,7 @@ async def _enforce_school_register_rate_limit(client_ip: str | None) -> None:
         alert_description="Platform-wide school registration attempts exceeded the hourly limit.",
         detail_message="School registration is experiencing high traffic right now. Please try again in a few minutes, or contact support if you need urgent help.",
         client_ip=client_ip,
+        is_testing_env=is_testing,
     )
 
 
@@ -377,6 +378,7 @@ async def _enforce_email_rate_limit(
         alert_description=f"Platform-wide {action_label} email requests exceeded the hourly circuit breaker.",
         detail_message=f"Our {action_label} service is experiencing unusually high traffic. Please try again in a few minutes.",
         client_ip=client_ip,
+        is_testing_env=is_testing,
     )
 
     email_hash = hashlib.sha256(email.lower().strip().encode("utf-8")).hexdigest()
