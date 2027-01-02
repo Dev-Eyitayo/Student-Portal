@@ -14,6 +14,10 @@ from app.core.config import get_settings
 from app.core.exceptions import (
     ValidationException,
 )
+from app.core.rate_limit import (
+    enforce_ip_and_subnet_limits,
+    increment_window_counter,
+)
 from app.core.redis import get_redis
 from app.core.storage import storage_service
 from app.modules.academic_structure.models import (
@@ -76,26 +80,21 @@ def verify_qr_payload(payload: str) -> QrVerifyResponse:
 
 
 async def _enforce_verify_rate_limit(client_ip: str | None) -> None:
-    if not client_ip:
-        return
     try:
         redis = get_redis()
     except Exception:
         return
-    key = f"rl:results_verify:{client_ip}"
-    try:
-        count = await redis.incr(key)
-        if count == 1:
-            await redis.expire(key, 60)
-        if count > VERIFY_RATE_LIMIT_PER_MINUTE:
-            raise HTTPException(
-                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                detail="Too many verification attempts. Please wait a minute and try again.",
-            )
-    except HTTPException:
-        raise
-    except Exception:
-        return
+    await enforce_ip_and_subnet_limits(
+        redis,
+        prefix="results_verify",
+        client_ip=client_ip,
+        ip_limit=VERIFY_RATE_LIMIT_PER_MINUTE,
+        subnet_limit=VERIFY_RATE_LIMIT_PER_MINUTE * 3,
+        window_seconds=60,
+        detail_ip="Too many verification attempts. Please wait a minute and try again.",
+        detail_subnet="Too many verification attempts from this shared network. Please wait a minute and try again.",
+        is_testing_env=get_settings().ENVIRONMENT in {"testing", "test"},
+    )
 
 
 async def verify_result_token(
@@ -199,16 +198,38 @@ async def verify_result_token(
         await db.execute(select(Student).where(Student.id == enrollment.student_id))
     ).scalar_one()
 
+    fail_key = f"rl:results_verify_fail:{token.id}"
+    try:
+        fail_count = await get_redis().get(fail_key)
+        if fail_count is not None and int(fail_count) >= 5:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail="Too many incorrect verification attempts for this result link. Please wait 15 minutes or contact your school.",
+            )
+    except HTTPException:
+        raise
+    except Exception:
+        pass
+
     dob_ok = dob is not None and student.date_of_birth == dob
     adm_ok = (
         admission_number is not None
         and student.admission_number.strip().lower() == admission_number.strip().lower()
     )
     if not (dob_ok or adm_ok):
+        try:
+            await increment_window_counter(get_redis(), fail_key, 900)
+        except Exception:
+            pass
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="The verification details do not match this student's record. Please check and try again.",
         )
+
+    try:
+        await get_redis().delete(fail_key)
+    except Exception:
+        pass
 
     if card.is_withheld:
         school = (await db.execute(select(School).where(School.id == token.school_id))).scalar_one()

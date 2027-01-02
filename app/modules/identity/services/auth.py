@@ -18,6 +18,12 @@ from app.core.exceptions import (
     DomainException,
     ValidationException,
 )
+from app.core.rate_limit import (
+    enforce_global_circuit_breaker,
+    enforce_ip_and_subnet_limits,
+    increment_window_counter,
+    send_discord_security_alert,
+)
 from app.core.security import (
     build_otpauth_uri,
     consume_refresh_token,
@@ -29,7 +35,6 @@ from app.core.security import (
     encrypt_mfa_secret,
     generate_recovery_codes,
     generate_totp_secret,
-    get_ip_subnet,
     hash_password,
     is_testing,
     is_token_revoked,
@@ -74,36 +79,17 @@ async def _enforce_login_rate_limit(client_ip: str | None, email: str) -> None:
     except Exception:
         pass
 
-    if client_ip and not (is_testing and client_ip in {"127.0.0.1", "::1", "0.0.0.0"}):
-        try:
-            ip_count = await redis.incr(f"rl:login:ip:{client_ip}")
-            if ip_count == 1:
-                await redis.expire(f"rl:login:ip:{client_ip}", 900)
-            if ip_count > 20:
-                raise HTTPException(
-                    status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                    detail="Too many sign-in attempts from this network. Please wait a few minutes before trying again.",
-                )
-        except HTTPException:
-            raise
-        except Exception:
-            pass
-
-        subnet = get_ip_subnet(client_ip)
-        if subnet:
-            try:
-                sub_count = await redis.incr(f"rl:login:sub:{subnet}")
-                if sub_count == 1:
-                    await redis.expire(f"rl:login:sub:{subnet}", 900)
-                if sub_count > 60:
-                    raise HTTPException(
-                        status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                        detail="Too many sign-in attempts from this network range. Please wait a few minutes before trying again.",
-                    )
-            except HTTPException:
-                raise
-            except Exception:
-                pass
+    await enforce_ip_and_subnet_limits(
+        redis,
+        prefix="login",
+        client_ip=client_ip,
+        ip_limit=20,
+        subnet_limit=60,
+        window_seconds=900,
+        detail_ip="Too many sign-in attempts from this network. Please wait 15 minutes and try again, or reset your password.",
+        detail_subnet="Too many sign-in attempts from this shared network. If you're on school Wi-Fi, please wait 15 minutes and try again.",
+        is_testing_env=is_testing,
+    )
 
 
 async def _record_login_failure(email: str) -> None:
@@ -111,9 +97,20 @@ async def _record_login_failure(email: str) -> None:
         redis = _get_redis_client()
         email_hash = hashlib.sha256(email.lower().strip().encode("utf-8")).hexdigest()
         key = f"rl:login:fail:{email_hash}"
-        count = await redis.incr(key)
-        if count == 1:
-            await redis.expire(key, 900)
+        await increment_window_counter(redis, key, 900)
+        global_fails = await increment_window_counter(redis, "rl:global:login_fail:300", 300)
+        if global_fails > settings.GLOBAL_LOGIN_FAIL_ALERT_THRESHOLD_PER_5M:
+            await send_discord_security_alert(
+                "global:login_fail_spike",
+                title="Platform-Wide Login Failure Spike Detected",
+                description="Failed login attempts across the platform exceeded the 5-minute alert threshold.",
+                fields={
+                    "5m Failures": str(global_fails),
+                    "Threshold": str(settings.GLOBAL_LOGIN_FAIL_ALERT_THRESHOLD_PER_5M),
+                },
+                severity="critical",
+                redis=redis,
+            )
     except Exception:
         pass
 
@@ -128,42 +125,32 @@ async def _clear_login_failures(email: str) -> None:
 
 
 async def _enforce_school_register_rate_limit(client_ip: str | None) -> None:
-    if not client_ip or (is_testing and client_ip in {"127.0.0.1", "::1", "0.0.0.0"}):
-        return
     try:
         redis = _get_redis_client()
     except Exception:
         return
 
-    try:
-        ip_count = await redis.incr(f"rl:school_reg:ip:{client_ip}")
-        if ip_count == 1:
-            await redis.expire(f"rl:school_reg:ip:{client_ip}", 3600)
-        if ip_count > 10:
-            raise HTTPException(
-                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                detail="Too many school registration attempts from this network. Please try again later.",
-            )
-    except HTTPException:
-        raise
-    except Exception:
-        pass
-
-    subnet = get_ip_subnet(client_ip)
-    if subnet:
-        try:
-            sub_count = await redis.incr(f"rl:school_reg:sub:{subnet}")
-            if sub_count == 1:
-                await redis.expire(f"rl:school_reg:sub:{subnet}", 3600)
-            if sub_count > 30:
-                raise HTTPException(
-                    status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                    detail="Too many school registration attempts from this network range. Please try again later.",
-                )
-        except HTTPException:
-            raise
-        except Exception:
-            pass
+    await enforce_ip_and_subnet_limits(
+        redis,
+        prefix="school_reg",
+        client_ip=client_ip,
+        ip_limit=10,
+        subnet_limit=30,
+        window_seconds=3600,
+        detail_ip="Too many school registration attempts from this network. Please wait an hour and try again, or contact support if you need help.",
+        detail_subnet="Too many school registration attempts from this shared network. Please wait an hour and try again, or contact support if you need help.",
+        is_testing_env=is_testing,
+    )
+    await enforce_global_circuit_breaker(
+        redis,
+        feature="school_reg",
+        limit=settings.GLOBAL_SCHOOL_REG_LIMIT_PER_HOUR,
+        window_seconds=3600,
+        alert_title="School Registration Spike — Circuit Breaker Tripped",
+        alert_description="Platform-wide school registration attempts exceeded the hourly limit.",
+        detail_message="School registration is experiencing high traffic right now. Please try again in a few minutes, or contact support if you need urgent help.",
+        client_ip=client_ip,
+    )
 
 
 async def authenticate_user(
@@ -369,23 +356,53 @@ async def _enforce_email_rate_limit(
     except Exception:
         return
 
-    if client_ip and not (is_testing and client_ip in {"127.0.0.1", "::1", "0.0.0.0"}):
-        ip_key = f"rl:{prefix}:ip:{client_ip}"
-        try:
-            count = await redis.incr(ip_key)
-            if count == 1:
-                await redis.expire(ip_key, 900)
-            if count > 10:
-                raise HTTPException(
-                    status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                    detail=f"Too many {action_label} requests from this network. Please wait a few minutes before trying again.",
-                )
-        except HTTPException:
-            raise
-        except Exception:
-            pass
+    await enforce_ip_and_subnet_limits(
+        redis,
+        prefix=prefix,
+        client_ip=client_ip,
+        ip_limit=10,
+        subnet_limit=30,
+        window_seconds=900,
+        detail_ip=f"Too many {action_label} requests from this network. Please wait 15 minutes and try again.",
+        detail_subnet=f"Too many {action_label} requests from this shared network. Please wait 15 minutes and try again.",
+        is_testing_env=is_testing,
+    )
+
+    await enforce_global_circuit_breaker(
+        redis,
+        feature="email_outbound",
+        limit=settings.GLOBAL_EMAIL_TRIGGER_LIMIT_PER_HOUR,
+        window_seconds=3600,
+        alert_title=f"Global {action_label.title()} Spike — Circuit Breaker Tripped",
+        alert_description=f"Platform-wide {action_label} email requests exceeded the hourly circuit breaker.",
+        detail_message=f"Our {action_label} service is experiencing unusually high traffic. Please try again in a few minutes.",
+        client_ip=client_ip,
+    )
 
     email_hash = hashlib.sha256(email.lower().strip().encode("utf-8")).hexdigest()
+    hour_key = f"rl:{prefix}:hour:{email_hash}"
+    day_key = f"rl:{prefix}:day:{email_hash}"
+    try:
+        existing_hour = await redis.get(hour_key)
+        if existing_hour is not None and int(existing_hour) >= 5:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail=f"Too many {action_label} requests for this email. Please wait an hour before trying again.",
+            )
+        existing_day = await redis.get(day_key)
+        if existing_day is not None and int(existing_day) >= settings.PASSWORD_RESET_DAILY_LIMIT:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail=(
+                    f"You've reached today's limit for {action_label} requests. "
+                    "Please check your spam folder for an earlier link, try again tomorrow, or contact your school administrator."
+                ),
+            )
+    except HTTPException:
+        raise
+    except Exception:
+        pass
+
     if cooldown_secs > 0:
         cooldown_key = f"rl:{prefix}:cooldown:{email_hash}"
         try:
@@ -393,25 +410,32 @@ async def _enforce_email_rate_limit(
             if not is_new:
                 raise HTTPException(
                     status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                    detail=f"A {action_label} link was recently sent for this account. Please wait a minute before requesting another.",
+                    detail=(
+                        f"We recently received a {action_label} request for this email. "
+                        "If an account exists, please check your inbox or spam folder, and wait a minute before requesting another."
+                    ),
                 )
         except HTTPException:
             raise
         except Exception:
             pass
 
-    hour_key = f"rl:{prefix}:hour:{email_hash}"
     try:
-        count = await redis.incr(hour_key)
-        if count == 1:
-            await redis.expire(hour_key, 3600)
-        if count > 5:
-            raise HTTPException(
-                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                detail=f"Too many {action_label} requests for this account. Please wait an hour before trying again.",
+        await increment_window_counter(redis, hour_key, 3600)
+        day_count = await increment_window_counter(redis, day_key, 86400)
+        if day_count == settings.PASSWORD_RESET_DAILY_LIMIT:
+            await send_discord_security_alert(
+                f"{prefix}:daily:{email_hash[:12]}",
+                title=f"Daily {action_label.title()} Limit Reached",
+                description=f"An account reached the 24-hour cap for {action_label} requests.",
+                fields={
+                    "Account Hash": email_hash[:12],
+                    "24h Count": str(day_count),
+                    "Latest IP": client_ip or "unknown",
+                },
+                severity="warning",
+                redis=redis,
             )
-    except HTTPException:
-        raise
     except Exception:
         pass
 
@@ -429,23 +453,21 @@ async def _enforce_forgot_password_rate_limit(client_ip: str | None, email: str)
 async def _enforce_reset_verify_rate_limit(
     client_ip: str | None, prefix: str = "pwd_reset_verify"
 ) -> None:
-    if not client_ip:
-        return
     try:
         redis = _get_redis_client()
-        key = f"rl:{prefix}:ip:{client_ip}"
-        count = await redis.incr(key)
-        if count == 1:
-            await redis.expire(key, 60)
-        if count > 20:
-            raise HTTPException(
-                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                detail="Too many verification attempts. Please wait a minute and try again.",
-            )
-    except HTTPException:
-        raise
     except Exception:
-        pass
+        return
+    await enforce_ip_and_subnet_limits(
+        redis,
+        prefix=prefix,
+        client_ip=client_ip,
+        ip_limit=20,
+        subnet_limit=60,
+        window_seconds=60,
+        detail_ip="Too many verification attempts. Please wait a minute and try again.",
+        detail_subnet="Too many verification attempts from this shared network. Please wait a minute and try again.",
+        is_testing_env=is_testing,
+    )
 
 
 async def request_password_reset(

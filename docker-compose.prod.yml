@@ -138,6 +138,19 @@ services:
       redis:
         condition: service_healthy
 
+  # Optional encrypted daily PostgreSQL backup to Backblaze B2.
+  # Enable with: docker compose -f docker-compose.prod.yml --profile backup up -d
+  backup:
+    build:
+      context: .
+      dockerfile: docker/backup/Dockerfile
+    container_name: olivet_backup
+    profiles: ["backup"]
+    restart: always
+    env_file: *prod-env
+    mem_limit: 256m
+    logging: *default-logging
+
 volumes:
   postgres_data:
   redis_data:
